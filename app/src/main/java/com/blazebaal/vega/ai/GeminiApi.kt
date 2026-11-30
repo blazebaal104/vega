@@ -10,14 +10,14 @@ import java.net.URL
 import java.net.UnknownHostException
 
 /** Errore restituito da Gemini, con il codice HTTP per decidere se riprovare o cambiare modello. */
-class GeminiException(val code: Int, val status: String, message: String) : IOException(message) {
+class GeminiException(val code: Int, val status: String, val detail: String) : IOException(detail) {
     /** Sovraccarico o errore temporaneo: ha senso riprovare. */
     val transient: Boolean get() = code == 500 || code == 502 || code == 503 || code == 504
     /** Quota finita per questo modello: si passa al modello successivo. */
     val quota: Boolean get() = code == 429
     /** Modello inesistente o non disponibile per questa chiave. */
-    val modelUnavailable: Boolean get() = code == 404 || (code == 400 && message.contains("model", ignoreCase = true) && message.contains("not", ignoreCase = true))
-    val badKey: Boolean get() = code == 401 || code == 403 || message.contains("API key", ignoreCase = true) || status == "UNAUTHENTICATED"
+    val modelUnavailable: Boolean get() = code == 404 || (code == 400 && detail.contains("model", ignoreCase = true) && detail.contains("not", ignoreCase = true))
+    val badKey: Boolean get() = code == 401 || code == 403 || detail.contains("API key", ignoreCase = true) || status == "UNAUTHENTICATED"
 }
 
 /**
