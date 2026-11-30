@@ -159,6 +159,24 @@ class Prefs(context: Context) {
         List(arr.length()) { Routine.fromJson(arr.getJSONObject(it)) }
     }.getOrDefault(emptyList())
 
+    // Account AI (Gemini, Claude, OpenAI...) in ordine di priorità.
+    private val accountsFlow = MutableStateFlow(loadAccounts())
+    val accounts: StateFlow<List<com.blazebaal.vega.ai.AiAccount>> = accountsFlow
+
+    fun saveAccounts(list: List<com.blazebaal.vega.ai.AiAccount>) {
+        sp.edit().putString("ai_accounts", JSONArray(list.map { it.toJson() }).toString()).apply()
+        accountsFlow.value = list
+    }
+
+    private fun loadAccounts(): List<com.blazebaal.vega.ai.AiAccount> {
+        val saved = runCatching {
+            val arr = JSONArray(sp.getString("ai_accounts", null) ?: return@runCatching null)
+            List(arr.length()) { com.blazebaal.vega.ai.AiAccount.fromJson(arr.getJSONObject(it)) }
+        }.getOrNull()
+        // Prima volta: solo l'account Gemini, con la chiave già inserita.
+        return saved ?: listOf(com.blazebaal.vega.ai.AiAccount.newAccount(com.blazebaal.vega.ai.AiAccount.GEMINI))
+    }
+
     /** Chiave effettiva: quella incollata nell'app, altrimenti quella di local.properties. */
     fun effectiveKey(): String = geminiKey.value.trim().ifBlank { BuildConfig.GEMINI_API_KEY }
 

@@ -64,7 +64,7 @@ class Assistant(
     /** Livello scelto per la richiesta in corso (mostrato mentre pensa). */
     val currentTier: StateFlow<Tier?> = _tier
 
-    private val history = mutableListOf<JSONObject>()
+    private val history = mutableListOf<com.blazebaal.vega.ai.Msg>()
     private val historyLock = Mutex()
 
     @Volatile
@@ -176,7 +176,7 @@ class Assistant(
                 history.clear()
                 chat.reset()
                 conversation.turns.takeLast(30).forEach { t ->
-                    history += if (t.fromUser) ChatEngine.userText(t.text) else ChatEngine.modelText(t.text)
+                    history += if (t.fromUser) com.blazebaal.vega.ai.Msg.User(t.text) else com.blazebaal.vega.ai.Msg.Assistant(t.text)
                 }
             }
         }
@@ -203,7 +203,7 @@ class Assistant(
      * Restituisce il testo della risposta e, se richiesto, lo legge ad alta voce.
      */
     suspend fun runHeadless(prompt: String, speak: Boolean): String {
-        val local = mutableListOf(ChatEngine.userText(prompt))
+        val local = mutableListOf<com.blazebaal.vega.ai.Msg>(com.blazebaal.vega.ai.Msg.User(prompt))
         val reply = chat.converse(
             local,
             SystemPrompt.build(app, spoken = true) + "\n\nQuesta richiesta arriva da una routine automatica programmata dall'utente: rispondi con un riepilogo parlato breve e utile.",
@@ -368,7 +368,7 @@ class Assistant(
         var detail: String? = null
         val reply = historyLock.withLock {
             val mark = history.size
-            history += ChatEngine.userText(prompt)
+            history += com.blazebaal.vega.ai.Msg.User(prompt)
             trimHistory()
             try {
                 chat.converse(history, SystemPrompt.build(app, spoken = true), tools.declarations, tier) { name, args ->
@@ -380,7 +380,7 @@ class Assistant(
             } catch (e: Exception) {
                 rollback(mark)
                 // 3) Quota finita o niente internet: prova a rispondere con Gemini Nano sul telefono.
-                val offline = (e is com.blazebaal.vega.ai.GeminiException && e.quota) || e is com.blazebaal.vega.ai.NetworkException
+                val offline = (e is com.blazebaal.vega.ai.GeminiException && e.quota) || e is com.blazebaal.vega.ai.NetworkException || e is com.blazebaal.vega.ai.ProviderException
                 val local = if (offline && app.prefs.localBrain.value && app.localBrain.ready) {
                     runCatching { app.localBrain.answer(userText, "Non hai internet o strumenti in questo momento: se ti chiedono di fare azioni sul telefono, dillo.") }.getOrNull()
                 } else null
@@ -434,7 +434,7 @@ class Assistant(
     private fun trimHistory() {
         while (history.size > MAX_HISTORY) {
             history.removeAt(0)
-            while (history.isNotEmpty() && !ChatEngine.isPlainUserText(history[0])) history.removeAt(0)
+            while (history.isNotEmpty() && history[0] !is com.blazebaal.vega.ai.Msg.User) history.removeAt(0)
         }
     }
 

@@ -284,13 +284,23 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
                 "I server di Gemini sono pieni in questo momento. Riprova tra poco."
             e is NetworkException ->
                 "Non riesco a raggiungere Gemini. Controlla la connessione o apri la diagnostica nelle impostazioni."
-            e is SocketTimeoutException -> "Gemini ci sta mettendo troppo a rispondere. Riprova."
+            e is SocketTimeoutException -> "Ci sta mettendo troppo a rispondere. Riprova."
+            e is ProviderException && e.kind == ProviderException.Kind.NETWORK ->
+                "Non riesco a raggiungere il servizio. Controlla la connessione."
+            e is ProviderException && e.message?.startsWith("Tutti") == true ->
+                "Ho finito le richieste su tutti gli account AI. Riprova più tardi o aggiungi un altro account nelle impostazioni."
+            e is ProviderException && e.kind == ProviderException.Kind.AUTH ->
+                "Una chiave AI non viene accettata. Controllala nelle impostazioni."
+            e is ProviderException && e.kind == ProviderException.Kind.QUOTA ->
+                "Ho finito le richieste di questo account (${e.message})."
+            e is ProviderException -> "Il servizio AI ha dato un errore: ${e.message}."
             else -> "Qualcosa è andato storto."
         }
 
         /** Dettaglio tecnico da mostrare sotto il messaggio (non viene letto ad alta voce). */
         fun technical(e: Throwable): String = when (e) {
             is GeminiException -> "HTTP ${e.code} ${e.status} · ${e.detail.take(160)}"
+            is ProviderException -> "${e.kind} · ${e.message?.take(160)}"
             else -> "${e.javaClass.simpleName}: ${e.message?.take(160) ?: ""}"
         }
     }

@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import com.blazebaal.vega.ai.ChatEngine
 import com.blazebaal.vega.ai.GeminiApi
+import com.blazebaal.vega.ai.ModelRouter
 import com.blazebaal.vega.ai.Transcriber
 import com.blazebaal.vega.assistant.Assistant
 import com.blazebaal.vega.assistant.ConversationStore
@@ -33,6 +34,7 @@ class VegaApp : Application() {
     lateinit var gemini: GeminiApi
         private set
     lateinit var chat: ChatEngine
+    lateinit var router: ModelRouter
         private set
     lateinit var voskModels: VoskModels
         private set
@@ -67,7 +69,8 @@ class VegaApp : Application() {
         installCrashLog()
         prefs = Prefs(this)
         gemini = GeminiApi(this) { prefs.effectiveKey() }
-        chat = ChatEngine(gemini, prefs)
+        router = ModelRouter(this, prefs, gemini)
+        chat = ChatEngine(gemini, prefs, router)
         voskModels = VoskModels(this)
         voice = VoiceEngine(this, voskModels, { prefs.wakePhrase.value }, { prefs.wakeAliases.value }, { prefs.wakeSensitivity.value }, { this::speaker.isInitialized && speaker.isActive() }, { wakeConditionsMet() })
         speaker = Speaker(this, prefs, gemini)

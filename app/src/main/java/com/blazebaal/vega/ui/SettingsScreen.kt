@@ -41,6 +41,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.blazebaal.vega.ai.Tier
+import com.blazebaal.vega.ai.AiAccount
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -102,6 +105,7 @@ fun SettingsScreen(app: VegaApp, onBack: () -> Unit) {
             ) {
                 DiagnosticsSection(app)
                 IntelligenceSection(app, ctx)
+                AccountsSection(app, ctx)
                 SavingSection(app)
                 PersonalitySection(app)
                 VoiceSection(app)
@@ -845,6 +849,149 @@ private fun UpdatesSection(app: VegaApp, scope: CoroutineScope) {
         }
         RowDivider()
         ToggleRow("Controlla da sola", "All'apertura di Vega cerca nuove versioni.", auto) { app.prefs.autoUpdate.set(it) }
+    }
+}
+
+// ------------------------------------------------------------------ Account AI
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccountsSection(app: VegaApp, ctx: Context) {
+    val accounts by app.prefs.accounts.collectAsState()
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf<String?>(null) }
+    val testResult = remember { mutableStateOf<Pair<String, String>?>(null) }
+    var tick by remember { mutableIntStateOf(0) }
+
+    fun save(list: List<AiAccount>) = app.prefs.saveAccounts(list)
+    fun update(acc: AiAccount) = save(accounts.map { if (it.id == acc.id) acc else it })
+    fun move(index: Int, delta: Int) {
+        val to = index + delta
+        if (to !in accounts.indices) return
+        val list = accounts.toMutableList()
+        val item = list.removeAt(index)
+        list.add(to, item)
+        save(list)
+    }
+
+    SectionHeader("Account AI e priorità")
+    GlassCard {
+        Column(Modifier.padding(18.dp)) {
+            Text(
+                "Vega usa il primo account della lista; quando finisce le richieste o non risponde passa da solo al successivo. " +
+                    "La conversazione e i ricordi restano gli stessi: cambia solo il «cervello». Metti in fondo quelli a pagamento.",
+                style = VegaType.BodyDim,
+            )
+        }
+        accounts.forEachIndexed { index, acc ->
+            RowDivider()
+            key(acc.id, tick) {
+                val pause = app.router.pauseInfo(acc.id)
+                val hasKey = app.router.hasKey(acc)
+                val status = when {
+                    !acc.enabled -> "disattivato"
+                    !hasKey -> "manca la chiave"
+                    pause != null -> "in pausa fino alle ${GeminiApi.hhmm(pause.first)} · ${pause.second}"
+                    else -> "pronto"
+                }
+                SettingRow(
+                    title = "${index + 1}. ${acc.label.ifBlank { AiAccount.providerName(acc.provider) }}",
+                    subtitle = "${AiAccount.providerName(acc.provider)} · $status",
+                    onClick = { open = if (open == acc.id) null else acc.id },
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("▲", style = VegaType.Body.copy(color = if (index > 0) VegaColors.Cyan else VegaColors.Muted), modifier = Modifier.clickable { move(index, -1) }.padding(8.dp))
+                            Text("▼", style = VegaType.Body.copy(color = if (index < accounts.lastIndex) VegaColors.Cyan else VegaColors.Muted), modifier = Modifier.clickable { move(index, 1) }.padding(8.dp))
+                            VegaSwitch(acc.enabled) { update(acc.copy(enabled = it)) }
+                        }
+                    },
+                )
+                if (open == acc.id) {
+                    Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Nome", style = VegaType.Label)
+                        InputField(acc.label, { update(acc.copy(label = it)) }, "Es. Claude di lavoro")
+                        if (acc.provider == AiAccount.GEMINI) {
+                            Text("La chiave Gemini si inserisce nella sezione «Intelligenza» qui sopra; i modelli Gemini si scelgono in automatico.", style = VegaType.BodyDim.copy(fontSize = 12.sp))
+                        } else {
+                            var reveal by remember { mutableStateOf(false) }
+                            Text("Chiave API", style = VegaType.Label)
+                            InputField(
+                                acc.key, { update(acc.copy(key = it.trim())) }, "Incolla qui la chiave", secret = !reveal,
+                                trailing = {
+                                    Text(
+                                        if (reveal) "NASCONDI" else "MOSTRA",
+                                        style = VegaType.Label.copy(color = VegaColors.Cyan, fontSize = 10.sp),
+                                        modifier = Modifier.clickable { reveal = !reveal }.padding(8.dp),
+                                    )
+                                },
+                            )
+                            if (acc.provider == AiAccount.CUSTOM || acc.provider == AiAccount.OPENAI) {
+                                Text("Indirizzo API (vuoto = OpenAI)", style = VegaType.Label)
+                                InputField(acc.baseUrl, { update(acc.copy(baseUrl = it.trim())) }, "https://api.openai.com/v1")
+                            }
+                            Text("Modello per richieste semplici", style = VegaType.Label)
+                            InputField(acc.light, { update(acc.copy(light = it.trim())) }, AiAccount.defaultModel(acc.provider, Tier.LIGHT).ifBlank { "nome del modello" })
+                            Text("Modello per richieste normali", style = VegaType.Label)
+                            InputField(acc.normal, { update(acc.copy(normal = it.trim())) }, AiAccount.defaultModel(acc.provider, Tier.NORMAL).ifBlank { "nome del modello" })
+                            Text("Modello per richieste pesanti", style = VegaType.Label)
+                            InputField(acc.deep, { update(acc.copy(deep = it.trim())) }, AiAccount.defaultModel(acc.provider, Tier.DEEP).ifBlank { "nome del modello" })
+                            Text("Lascia vuoto per usare quello suggerito (in grigio).", style = VegaType.BodyDim.copy(fontSize = 12.sp))
+                        }
+                        val result = testResult.value?.takeIf { it.first == acc.id }?.second
+                        if (result != null) Text(result, style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Cyan))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Pill("Prova") {
+                                testResult.value = acc.id to "Provo…"
+                                scope.launch {
+                                    val msg = try {
+                                        val turn = app.router.test(acc)
+                                        app.router.clearPause(acc.id)
+                                        "Funziona (${turn.model}): ${turn.text.take(40)}"
+                                    } catch (e: Exception) {
+                                        "Non funziona: ${GeminiApi.technical(e)}"
+                                    }
+                                    testResult.value = acc.id to msg
+                                    tick++
+                                }
+                            }
+                            if (pause != null) Pill("Riattiva ora") { app.router.clearPause(acc.id); tick++ }
+                            if (acc.provider == AiAccount.ANTHROPIC) Pill("Ottieni chiave") {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.claude.com/settings/keys")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                            if (acc.provider == AiAccount.OPENAI) Pill("Ottieni chiave") {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.openai.com/api-keys")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                            if (acc.provider != AiAccount.GEMINI) Pill("Elimina") {
+                                save(accounts.filter { it.id != acc.id })
+                                open = null
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        RowDivider()
+        Column(Modifier.padding(18.dp)) {
+            Text("Aggiungi account", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+            Spacer(Modifier.height(10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(AiAccount.ANTHROPIC to "+ Claude", AiAccount.OPENAI to "+ OpenAI", AiAccount.CUSTOM to "+ Altro").forEach { (provider, label) ->
+                    Pill(label) {
+                        val acc = AiAccount.newAccount(provider)
+                        save(accounts + acc)
+                        open = acc.id
+                    }
+                }
+                if (accounts.none { it.provider == AiAccount.GEMINI }) Pill("+ Gemini") {
+                    save(listOf(AiAccount.newAccount(AiAccount.GEMINI)) + accounts)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Claude: richieste semplici con Haiku, normali con Sonnet, pesanti con Opus. Le chiavi API di Claude e OpenAI si pagano a parte (crediti prepagati), non sono incluse negli abbonamenti Claude Pro o ChatGPT. «Altro» funziona con qualsiasi servizio compatibile con OpenAI (es. Groq, OpenRouter, Mistral).",
+                style = VegaType.BodyDim.copy(fontSize = 12.sp),
+            )
+        }
     }
 }
 

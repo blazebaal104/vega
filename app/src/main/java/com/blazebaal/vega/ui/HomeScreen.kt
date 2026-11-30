@@ -89,6 +89,7 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
     val error by assistant.error.collectAsState()
     val update by app.updater.state.collectAsState()
     val key by app.prefs.geminiKey.state.collectAsState()
+    val accounts by app.prefs.accounts.collectAsState()
     val tier by assistant.currentTier.collectAsState()
     val pushToTalk by assistant.pushToTalk.collectAsState()
     val scope = rememberCoroutineScope()
@@ -133,7 +134,7 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
 
             // ---------- Banner ----------
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AnimatedVisibility(key.isBlank() && app.prefs.effectiveKey().isBlank(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                AnimatedVisibility(key.isBlank() && app.prefs.effectiveKey().isBlank() && accounts.none { it.enabled && it.key.isNotBlank() }, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                     Banner("Per farmi funzionare serve la chiave Gemini.", VegaColors.Amber, "Imposta", onAction = onOpenSettings)
                 }
                 val available = update as? Updater.State.Available
