@@ -13,6 +13,7 @@ import android.util.Base64
 import com.blazebaal.vega.Prefs
 import com.blazebaal.vega.ai.GeminiApi
 import com.blazebaal.vega.ai.GeminiException
+import com.blazebaal.vega.ai.NetworkException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,10 @@ class Speaker(context: Context, private val prefs: Prefs, private val api: Gemin
     /** Volume della voce mentre parla (fa muovere l'orb). */
     val level: StateFlow<Float> = _level
 
+    private val _lastError = MutableStateFlow<String?>(null)
+    /** Perché la voce Gemini non ha funzionato l'ultima volta (mostrato nelle impostazioni). */
+    val lastError: StateFlow<String?> = _lastError
+
     private val _engineInUse = MutableStateFlow("")
     /** "Gemini · Achird" oppure "Voce del telefono": mostrato nelle impostazioni. */
     val engineInUse: StateFlow<String> = _engineInUse
@@ -93,16 +98,23 @@ class Speaker(context: Context, private val prefs: Prefs, private val api: Gemin
         audio.requestAudioFocus(focusRequest)
         try {
             val useGemini = prefs.voiceEngine.value == Prefs.ENGINE_GEMINI &&
-                api.hasKey() && System.currentTimeMillis() > geminiPausedUntil
+                api.hasKey() && (voiceOverride != null || System.currentTimeMillis() > geminiPausedUntil)
             val spoken = if (useGemini) {
                 try {
                     speakGemini(clean, voiceOverride ?: prefs.geminiVoice.value)
+                    _lastError.value = null
                     true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // Quota finita o problemi di rete: per 10 minuti usa la voce del telefono.
-                    if (e is GeminiException && (e.quota || e.badKey)) geminiPausedUntil = System.currentTimeMillis() + 10 * 60_000
+                    // Quota finita o problemi di rete: per un po' usa la voce del telefono, senza attese inutili.
+                    _lastError.value = GeminiApi.technical(e)
+                    val pauseMs = when {
+                        e is GeminiException && (e.quota || e.badKey) -> 10 * 60_000L
+                        e is NetworkException -> 2 * 60_000L
+                        else -> 0L
+                    }
+                    geminiPausedUntil = System.currentTimeMillis() + pauseMs
                     false
                 }
             } else false

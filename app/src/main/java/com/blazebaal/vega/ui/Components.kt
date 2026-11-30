@@ -196,12 +196,17 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean 
 
 /** Banner informativo (aggiornamento, chiave mancante, errori). */
 @Composable
-fun Banner(text: String, accent: Color, action: String? = null, onAction: (() -> Unit)? = null) {
+fun Banner(text: String, accent: Color, action: String? = null, detail: String? = null, onAction: (() -> Unit)? = null) {
     GlassCard(padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), onClick = onAction) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatusDot(accent)
             Spacer(Modifier.width(12.dp))
-            Text(text, style = VegaType.BodyDim.copy(color = VegaColors.Text), modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text(text, style = VegaType.BodyDim.copy(color = VegaColors.Text))
+                if (!detail.isNullOrBlank()) {
+                    Text(detail, style = VegaType.BodyDim.copy(fontSize = 11.sp, color = VegaColors.Muted), maxLines = 3)
+                }
+            }
             if (action != null) {
                 Spacer(Modifier.width(10.dp))
                 Text(action.uppercase(), style = VegaType.Label.copy(color = accent))

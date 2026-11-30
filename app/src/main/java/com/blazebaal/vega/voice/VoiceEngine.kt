@@ -31,7 +31,12 @@ class Utterance(val pcm: ShortArray, val localText: String)
  * - In registrazione: salva la frase, mostra i sottotitoli dal vivo e capisce da solo
  *   quando hai finito di parlare (pausa di silenzio).
  */
-class VoiceEngine(private val context: Context, private val models: VoskModels) {
+class VoiceEngine(
+    private val context: Context,
+    private val models: VoskModels,
+    private val wakePhrase: () -> String,
+    private val wakeAliases: () -> List<String>,
+) {
 
     private val _level = MutableStateFlow(0f)
     /** Volume del microfono 0..1, fa pulsare l'orb. */
@@ -213,7 +218,7 @@ class VoiceEngine(private val context: Context, private val models: VoskModels) 
     private fun detectWake(r: Recognizer, frame: ShortArray, n: Int) {
         val isFinal = r.acceptWaveForm(frame, n)
         val text = if (isFinal) field(r.result, "text") else field(r.partialResult, "partial")
-        if (text.isNotEmpty() && WakeWord.detect(text)) {
+        if (text.isNotEmpty() && WakeWord.detect(text, wakePhrase(), wakeAliases())) {
             r.reset()
             val now = System.currentTimeMillis()
             if (now - lastWakeAt > 2000) {

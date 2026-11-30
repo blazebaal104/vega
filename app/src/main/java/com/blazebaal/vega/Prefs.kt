@@ -4,6 +4,36 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** Una routine: a un'ora precisa Vega esegue una richiesta (es. "dimmi meteo e agenda di oggi"). */
+data class Routine(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val hour: Int,
+    val minute: Int,
+    /** 1 = lunedì … 7 = domenica. Vuoto = tutti i giorni. */
+    val days: Set<Int> = emptySet(),
+    val prompt: String,
+    val speak: Boolean = true,
+    val enabled: Boolean = true,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("h", hour).put("m", minute).put("d", JSONArray(days.toList()))
+        .put("p", prompt).put("s", speak).put("e", enabled)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Routine(
+            id = o.getString("id"),
+            hour = o.getInt("h"),
+            minute = o.getInt("m"),
+            days = o.optJSONArray("d")?.let { a -> List(a.length()) { a.getInt(it) }.toSet() } ?: emptySet(),
+            prompt = o.getString("p"),
+            speak = o.optBoolean("s", true),
+            enabled = o.optBoolean("e", true),
+        )
+    }
+}
 
 /** Tutte le impostazioni di Vega, salvate sul telefono e osservabili dalla UI. */
 class Prefs(context: Context) {
@@ -39,9 +69,26 @@ class Prefs(context: Context) {
         }
     }
 
+    inner class StrList(private val key: String) {
+        private val flow = MutableStateFlow(load())
+        val state: StateFlow<List<String>> = flow
+        val value: List<String> get() = flow.value
+        fun set(v: List<String>) {
+            sp.edit().putString(key, JSONArray(v).toString()).apply()
+            flow.value = v
+        }
+        private fun load(): List<String> = runCatching {
+            val arr = JSONArray(sp.getString(key, "[]"))
+            List(arr.length()) { arr.getString(it) }
+        }.getOrDefault(emptyList())
+    }
+
     // Gemini
     val geminiKey = Str("gemini_key", "")
     val chatModel = Str("chat_model", AUTO)
+
+    // Personalità
+    val customInstructions = Str("custom_instructions", "")
 
     // Voce
     val voiceEngine = Str("voice_engine", ENGINE_GEMINI)
@@ -51,12 +98,18 @@ class Prefs(context: Context) {
 
     // Ascolto
     val wakeWord = Bool("wake_word", false)
+    val wakePhrase = Str("wake_phrase", "ehi vega")
+    val wakeAliases = StrList("wake_aliases")
     val overlay = Bool("overlay", true)
     val haptics = Bool("haptics", true)
     val endPause = Num("end_pause_ms", 900f)
 
     // Messaggi
-    val announce = Bool("announce", false)
+    /** Valuta ogni messaggio in arrivo con le regole dell'utente e avvisa per quelli importanti. */
+    val proactive = Bool("proactive", false)
+    val messageRules = Str("message_rules", "")
+    /** "off", "important" o "all": quali messaggi leggere ad alta voce. */
+    val announceMode = Str("announce_mode", "off")
     val announceOnlyHeadphones = Bool("announce_headphones", true)
 
     // Varie
@@ -64,30 +117,31 @@ class Prefs(context: Context) {
     val autoUpdate = Bool("auto_update", true)
 
     // Cose da ricordare ("ricordati che...")
-    private val notesFlow = MutableStateFlow(loadNotes())
-    val notes: StateFlow<List<String>> = notesFlow
+    val notes = StrList("notes")
 
-    fun addNote(note: String) = saveNotes((notesFlow.value + note.trim()).distinct().takeLast(50))
-
-    fun removeNote(note: String) = saveNotes(notesFlow.value.filterNot { it == note })
-
+    fun addNote(note: String) = notes.set((notes.value + note.trim()).distinct().takeLast(60))
+    fun removeNote(note: String) = notes.set(notes.value.filterNot { it == note })
     fun removeNotesMatching(query: String): Int {
         val q = query.lowercase().trim()
-        val keep = notesFlow.value.filterNot { it.lowercase().contains(q) }
-        val removed = notesFlow.value.size - keep.size
-        saveNotes(keep)
+        val keep = notes.value.filterNot { it.lowercase().contains(q) }
+        val removed = notes.value.size - keep.size
+        notes.set(keep)
         return removed
     }
 
-    private fun loadNotes(): List<String> = runCatching {
-        val arr = JSONArray(sp.getString("notes", "[]"))
-        List(arr.length()) { arr.getString(it) }
-    }.getOrDefault(emptyList())
+    // Routine
+    private val routinesFlow = MutableStateFlow(loadRoutines())
+    val routines: StateFlow<List<Routine>> = routinesFlow
 
-    private fun saveNotes(list: List<String>) {
-        sp.edit().putString("notes", JSONArray(list).toString()).apply()
-        notesFlow.value = list
+    fun saveRoutines(list: List<Routine>) {
+        sp.edit().putString("routines", JSONArray(list.map { it.toJson() }).toString()).apply()
+        routinesFlow.value = list
     }
+
+    private fun loadRoutines(): List<Routine> = runCatching {
+        val arr = JSONArray(sp.getString("routines", "[]"))
+        List(arr.length()) { Routine.fromJson(arr.getJSONObject(it)) }
+    }.getOrDefault(emptyList())
 
     /** Chiave effettiva: quella incollata nell'app, altrimenti quella di local.properties. */
     fun effectiveKey(): String = geminiKey.value.trim().ifBlank { BuildConfig.GEMINI_API_KEY }

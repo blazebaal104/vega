@@ -10,6 +10,9 @@ import com.blazebaal.vega.assistant.Assistant
 import com.blazebaal.vega.assistant.ConversationStore
 import com.blazebaal.vega.device.ToolExecutor
 import com.blazebaal.vega.messages.MessageRepository
+import com.blazebaal.vega.proactive.Notifier
+import com.blazebaal.vega.proactive.Proactive
+import com.blazebaal.vega.proactive.Scheduler
 import com.blazebaal.vega.service.OverlayController
 import com.blazebaal.vega.update.Updater
 import com.blazebaal.vega.voice.Speaker
@@ -45,6 +48,8 @@ class VegaApp : Application() {
         private set
     lateinit var overlay: OverlayController
         private set
+    lateinit var proactive: Proactive
+        private set
 
     val messages = MessageRepository()
 
@@ -59,10 +64,10 @@ class VegaApp : Application() {
         super.onCreate()
         instance = this
         prefs = Prefs(this)
-        gemini = GeminiApi { prefs.effectiveKey() }
+        gemini = GeminiApi(this) { prefs.effectiveKey() }
         chat = ChatEngine(gemini, prefs)
         voskModels = VoskModels(this)
-        voice = VoiceEngine(this, voskModels)
+        voice = VoiceEngine(this, voskModels, { prefs.wakePhrase.value }, { prefs.wakeAliases.value })
         speaker = Speaker(this, prefs, gemini)
         conversations = ConversationStore(this)
         updater = Updater(this)
@@ -97,12 +102,15 @@ class VegaApp : Application() {
         // "Ehi Vega" sentito dal microfono
         appScope.launch { voice.wakeEvents.collect { assistant.onWake() } }
 
-        // Messaggi in arrivo letti ad alta voce (se attivato)
+        // Messaggi in arrivo: valutazione con le regole dell'utente, notifiche e lettura ad alta voce.
+        proactive = Proactive(this)
         appScope.launch {
-            messages.incoming.collect { msg ->
-                if (prefs.announce.value) assistant.announce(msg)
-            }
+            messages.incoming.collect { msg -> launch { runCatching { proactive.onMessage(msg) } } }
         }
+
+        // Routine programmate
+        Notifier.ensureChannels(this)
+        runCatching { Scheduler.scheduleAll(this, prefs.routines.value) }
 
         // Se il modello offline è già scaricato, caricalo subito in background.
         if (voskModels.isDownloaded()) appScope.launch { voskModels.ensure() }

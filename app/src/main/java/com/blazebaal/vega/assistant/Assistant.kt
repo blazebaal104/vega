@@ -6,6 +6,7 @@ import com.blazebaal.vega.Access
 import com.blazebaal.vega.VegaApp
 import com.blazebaal.vega.ai.ChatEngine
 import com.blazebaal.vega.ai.GeminiApi
+import com.blazebaal.vega.ai.Tier
 import com.blazebaal.vega.ai.Transcriber
 import com.blazebaal.vega.device.ToolExecutor
 import com.blazebaal.vega.messages.ChatMessage
@@ -29,9 +30,12 @@ import org.json.JSONObject
 
 enum class Phase { IDLE, LISTENING, TRANSCRIBING, THINKING, SPEAKING }
 
+/** Errore mostrato a schermo: frase comprensibile + dettaglio tecnico. */
+data class AssistantError(val message: String, val detail: String)
+
 /**
- * Il "cervello": ascolta → trascrive → ragiona con Gemini (usando gli strumenti) → risponde a voce.
- * Se alla fine fa una domanda, resta in ascolto senza bisogno di ridire "Ehi Vega".
+ * Il "cervello": ascolta → trascrive → sceglie il modello adatto → ragiona con Gemini (usando gli strumenti)
+ * → risponde a voce. Se alla fine fa una domanda, resta in ascolto senza bisogno della parola d'attivazione.
  */
 class Assistant(
     private val app: VegaApp,
@@ -52,13 +56,15 @@ class Assistant(
         combine(store.all, _currentId) { all, id -> all.firstOrNull { it.id == id } }
             .stateIn(scope, SharingStarted.Eagerly, null)
 
-    private val _error = MutableStateFlow<String?>(null)
-    /** Ultimo errore (mostrato sotto l'orb). */
-    val error: StateFlow<String?> = _error
+    private val _error = MutableStateFlow<AssistantError?>(null)
+    val error: StateFlow<AssistantError?> = _error
+
+    private val _tier = MutableStateFlow<Tier?>(null)
+    /** Livello scelto per la richiesta in corso (mostrato mentre pensa). */
+    val currentTier: StateFlow<Tier?> = _tier
 
     private val history = mutableListOf<JSONObject>()
     private val historyLock = Mutex()
-    private var lastActivity = 0L
 
     @Volatile
     private var job: Job? = null
@@ -67,7 +73,7 @@ class Assistant(
 
     // ---------------- Comandi dall'esterno ----------------
 
-    /** "Ehi Vega" sentito dal microfono. Se sta parlando, si interrompe e ti ascolta. */
+    /** Parola d'attivazione sentita. Se sta parlando, si interrompe e ti ascolta. */
     fun onWake() {
         if (isBusy) {
             if (_phase.value == Phase.SPEAKING) interrupt() else return
@@ -122,19 +128,53 @@ class Assistant(
                 conversation.turns.takeLast(30).forEach { t ->
                     history += if (t.fromUser) ChatEngine.userText(t.text) else ChatEngine.modelText(t.text)
                 }
-                lastActivity = System.currentTimeMillis()
             }
         }
     }
 
-    /** Legge ad alta voce un messaggio appena arrivato e lascia qualche secondo per dire "rispondi...". */
-    fun announce(msg: ChatMessage) {
+    /** Dice subito una frase (promemoria, avvisi), se non sta già facendo altro. */
+    suspend fun sayNow(text: String) {
         if (isBusy) return
-        if (app.prefs.announceOnlyHeadphones.value && !Access.headphonesConnected(app)) return
+        _phase.value = Phase.SPEAKING
+        try {
+            speaker.speak(text)
+        } finally {
+            if (!isBusy) _phase.value = Phase.IDLE
+        }
+    }
+
+    /** Frase di cortesia durante un lavoro lungo ("ci lavoro..."), senza bloccare. */
+    fun sayAsync(text: String) {
+        scope.launch { runCatching { speaker.speak(text) } }
+    }
+
+    /**
+     * Esegue una richiesta senza conversazione visibile (routine automatiche).
+     * Restituisce il testo della risposta e, se richiesto, lo legge ad alta voce.
+     */
+    suspend fun runHeadless(prompt: String, speak: Boolean): String {
+        val local = mutableListOf(ChatEngine.userText(prompt))
+        val reply = chat.converse(
+            local,
+            SystemPrompt.build(app, spoken = true) + "\n\nQuesta richiesta arriva da una routine automatica programmata dall'utente: rispondi con un riepilogo parlato breve e utile.",
+            tools.declarations,
+            chat.classify(prompt),
+        ) { name, args -> tools.execute(name, args) }
+        if (speak && !isBusy && (!app.prefs.announceOnlyHeadphones.value || Access.headphonesConnected(app))) {
+            sayNow(reply.text)
+        }
+        return reply.text
+    }
+
+    /** Legge ad alta voce un messaggio appena arrivato e lascia qualche secondo per dire "rispondi...". */
+    fun announce(msg: ChatMessage, summary: String? = null, force: Boolean = false) {
+        if (isBusy) return
+        if (!force && app.prefs.announceOnlyHeadphones.value && !Access.headphonesConnected(app)) return
         launchSession {
             app.messages.markRead(listOf(msg.id))
             _phase.value = Phase.SPEAKING
-            speaker.speak("${msg.sender} su ${msg.app}: ${msg.text}")
+            val body = if (msg.text.length > 220 && !summary.isNullOrBlank()) summary else msg.text
+            speaker.speak("${msg.sender} su ${msg.app}: $body")
 
             _phase.value = Phase.LISTENING
             val utterance = voice.record(preRollMs = 0, endPauseMs = app.prefs.endPause.value.toInt(), noSpeechMs = 5_000)
@@ -143,8 +183,10 @@ class Assistant(
             val heard = runCatching { transcriber.transcribe(utterance.pcm, VoiceEngine.RATE) }.getOrNull()
                 ?: utterance.localText.takeIf { it.isNotBlank() }
                 ?: return@launchSession
-            val command = WakeWord.strip(heard)
-            if (command.isBlank() || !(WakeWord.detect(heard) || WakeWord.looksLikeCommand(command))) return@launchSession
+            val phrase = app.prefs.wakePhrase.value
+            val command = WakeWord.strip(heard, phrase)
+            val isCommand = WakeWord.detect(heard, phrase, app.prefs.wakeAliases.value) || WakeWord.looksLikeCommand(command)
+            if (command.isBlank() || !isCommand) return@launchSession
             converse(
                 first = command,
                 preRoll = false,
@@ -159,7 +201,12 @@ class Assistant(
         voice.cancelRecording()
         _error.value = null
         val newJob = scope.launch(start = CoroutineStart.LAZY) { block() }
-        newJob.invokeOnCompletion { if (job === newJob) _phase.value = Phase.IDLE }
+        newJob.invokeOnCompletion {
+            if (job === newJob) {
+                _phase.value = Phase.IDLE
+                _tier.value = null
+            }
+        }
         job = newJob
         newJob.start()
     }
@@ -195,27 +242,29 @@ class Assistant(
             // Senza Gemini usa il riconoscimento offline (meno preciso), se disponibile.
             val local = utterance.localText.takeIf { it.isNotBlank() }
             if (local == null) {
-                fail(GeminiApi.friendly(e))
+                fail(e)
                 return null
             }
             local
         }
-        return text?.let { WakeWord.strip(it) }?.takeIf { it.isNotBlank() }
+        return text?.let { WakeWord.strip(it, app.prefs.wakePhrase.value) }?.takeIf { it.isNotBlank() }
     }
 
     private suspend fun respond(userText: String, context: String?): String {
         val conversationId = ensureConversation()
         store.append(conversationId, Turn(true, userText))
         _phase.value = Phase.THINKING
+        val tier = chat.classify(userText)
+        _tier.value = tier
 
         val prompt = if (context != null) "$context\n\n$userText" else userText
-        val answer = historyLock.withLock {
-            lastActivity = System.currentTimeMillis()
+        var detail: String? = null
+        val reply = historyLock.withLock {
             val mark = history.size
             history += ChatEngine.userText(prompt)
             trimHistory()
             try {
-                chat.converse(history, SystemPrompt.build(app, spoken = true), tools.declarations) { name, args ->
+                chat.converse(history, SystemPrompt.build(app, spoken = true), tools.declarations, tier) { name, args ->
                     tools.execute(name, args)
                 }
             } catch (e: CancellationException) {
@@ -224,19 +273,21 @@ class Assistant(
             } catch (e: Exception) {
                 rollback(mark)
                 val message = GeminiApi.friendly(e)
-                _error.value = message
-                message
+                detail = GeminiApi.technical(e)
+                _error.value = AssistantError(message, detail.orEmpty())
+                com.blazebaal.vega.ai.Reply(message, null, tier)
             }
         }
 
-        store.append(conversationId, Turn(false, answer))
+        store.append(conversationId, Turn(false, reply.text, model = reply.model, detail = detail))
         _phase.value = Phase.SPEAKING
-        speaker.speak(answer)
-        return answer
+        speaker.speak(reply.text)
+        return reply.text
     }
 
-    private suspend fun fail(message: String) {
-        _error.value = message
+    private suspend fun fail(e: Exception) {
+        val message = GeminiApi.friendly(e)
+        _error.value = AssistantError(message, GeminiApi.technical(e))
         _phase.value = Phase.SPEAKING
         speaker.speak(message)
     }
@@ -244,8 +295,9 @@ class Assistant(
     /** Nuova conversazione se non ce n'è una o se l'ultima è ferma da più di 15 minuti. */
     private suspend fun ensureConversation(): String {
         val current = store.get(_currentId.value)
-        if (current != null && System.currentTimeMillis() - current.updated < STALE_MS) return current.id
-        if (current != null && current.turns.isEmpty()) return current.id
+        if (current != null && (current.turns.isEmpty() || System.currentTimeMillis() - current.updated < STALE_MS)) {
+            return current.id
+        }
         historyLock.withLock {
             history.clear()
             chat.reset()

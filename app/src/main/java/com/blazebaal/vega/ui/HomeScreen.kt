@@ -66,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blazebaal.vega.VegaApp
+import com.blazebaal.vega.ai.GeminiApi
+import com.blazebaal.vega.ai.Tier
 import com.blazebaal.vega.assistant.Phase
 import com.blazebaal.vega.assistant.Turn
 import com.blazebaal.vega.ui.theme.VegaColors
@@ -87,6 +89,7 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
     val error by assistant.error.collectAsState()
     val update by app.updater.state.collectAsState()
     val key by app.prefs.geminiKey.state.collectAsState()
+    val tier by assistant.currentTier.collectAsState()
     val scope = rememberCoroutineScope()
 
     val turns = conversation?.turns.orEmpty()
@@ -130,20 +133,20 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
             // ---------- Banner ----------
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimatedVisibility(key.isBlank() && app.prefs.effectiveKey().isBlank(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                    Banner("Per farmi funzionare serve la chiave Gemini.", VegaColors.Amber, "Imposta", onOpenSettings)
+                    Banner("Per farmi funzionare serve la chiave Gemini.", VegaColors.Amber, "Imposta", onAction = onOpenSettings)
                 }
                 val available = update as? Updater.State.Available
                 val downloading = update as? Updater.State.Downloading
                 AnimatedVisibility(available != null || downloading != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                     when {
                         downloading != null -> Banner("Scarico l'aggiornamento… ${(downloading.progress * 100).toInt()}%", VegaColors.Cyan)
-                        available != null -> Banner("Nuova versione disponibile (build ${available.build})", VegaColors.Cyan, "Aggiorna") {
+                        available != null -> Banner("Nuova versione disponibile (build ${available.build})", VegaColors.Cyan, "Aggiorna", detail = available.notes.lines().firstOrNull()) {
                             scope.launch { app.updater.install() }
                         }
                     }
                 }
                 AnimatedVisibility(error != null && phase == Phase.IDLE, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                    Banner(error.orEmpty(), VegaColors.Danger)
+                    Banner(error?.message.orEmpty(), VegaColors.Danger, action = "Diagnostica", detail = error?.detail, onAction = onOpenSettings)
                 }
             }
 
@@ -164,7 +167,7 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
                     EmptyState(wakeOn) { assistant.submitText(it) }
                     Spacer(Modifier.weight(1f))
                 } else {
-                    ConversationList(turns, phase, Modifier.weight(1f))
+                    ConversationList(turns, phase, tier, Modifier.weight(1f))
                 }
             }
 
@@ -290,7 +293,7 @@ private fun EmptyState(wakeOn: Boolean, onSuggestion: (String) -> Unit) {
 }
 
 @Composable
-private fun ConversationList(turns: List<Turn>, phase: Phase, modifier: Modifier) {
+private fun ConversationList(turns: List<Turn>, phase: Phase, tier: Tier?, modifier: Modifier) {
     val state = rememberLazyListState()
     LaunchedEffect(turns.size) {
         if (turns.isNotEmpty()) state.animateScrollToItem(turns.size - 1)
@@ -302,10 +305,10 @@ private fun ConversationList(turns: List<Turn>, phase: Phase, modifier: Modifier
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         items(turns) { turn ->
-            if (turn.fromUser) UserLine(turn.text) else VegaLine(turn.text)
+            if (turn.fromUser) UserLine(turn.text) else VegaLine(turn)
         }
         if (phase == Phase.THINKING) {
-            item(key = "thinking") { ThinkingDots() }
+            item(key = "thinking") { ThinkingDots(tier) }
         }
     }
 }
@@ -328,7 +331,7 @@ private fun UserLine(text: String) {
 }
 
 @Composable
-private fun VegaLine(text: String) {
+private fun VegaLine(turn: Turn) {
     Row(Modifier.fillMaxWidth()) {
         Box(
             Modifier
@@ -338,16 +341,27 @@ private fun VegaLine(text: String) {
                 .background(Brush.linearGradient(listOf(VegaColors.Cyan, VegaColors.Violet))),
         )
         Spacer(Modifier.width(12.dp))
-        SelectionContainer {
-            Text(text, style = VegaType.Answer)
+        Column {
+            SelectionContainer {
+                Text(turn.text, style = VegaType.Answer)
+            }
+            val meta = turn.model?.let { GeminiApi.shortName(it) } ?: turn.detail
+            if (meta != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(meta, style = VegaType.BodyDim.copy(fontSize = 11.sp, color = VegaColors.Muted), maxLines = 2)
+            }
         }
     }
 }
 
 @Composable
-private fun ThinkingDots() {
+private fun ThinkingDots(tier: Tier?) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         repeat(3) { StatusDot(VegaColors.Magenta.copy(alpha = 0.6f), 6.dp) }
+        if (tier == Tier.DEEP) {
+            Spacer(Modifier.width(6.dp))
+            Text("ragionamento profondo", style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Magenta))
+        }
     }
 }
 

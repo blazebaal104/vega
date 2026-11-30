@@ -84,5 +84,9 @@
         <receiver
             android:name=".update.InstallReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".proactive.ActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

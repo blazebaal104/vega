@@ -15,12 +15,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -42,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,22 +64,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.blazebaal.vega.Access
 import com.blazebaal.vega.BuildConfig
+import com.blazebaal.vega.Diagnostics
 import com.blazebaal.vega.Prefs
+import com.blazebaal.vega.Routine
 import com.blazebaal.vega.VegaApp
-import com.blazebaal.vega.ai.ChatEngine
 import com.blazebaal.vega.ai.GeminiApi
 import com.blazebaal.vega.assistant.Phase
+import com.blazebaal.vega.assistant.WakeWord
+import com.blazebaal.vega.proactive.Scheduler
 import com.blazebaal.vega.service.VegaService
 import com.blazebaal.vega.ui.theme.VegaColors
 import com.blazebaal.vega.ui.theme.VegaType
 import com.blazebaal.vega.update.Updater
 import com.blazebaal.vega.voice.Speaker
 import com.blazebaal.vega.voice.VoskModels
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 @Composable
 fun SettingsScreen(app: VegaApp, onBack: () -> Unit) {
@@ -84,7 +87,6 @@ fun SettingsScreen(app: VegaApp, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var tick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
-
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
 
     Box(Modifier.fillMaxSize()) {
@@ -98,10 +100,13 @@ fun SettingsScreen(app: VegaApp, onBack: () -> Unit) {
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 40.dp),
             ) {
+                DiagnosticsSection(app)
                 IntelligenceSection(app, ctx)
+                PersonalitySection(app)
                 VoiceSection(app)
                 ListeningSection(app, ctx, tick)
                 MessagesSection(app, ctx, tick)
+                RoutinesSection(app)
                 PermissionsSection(ctx, tick) { permissionLauncher.launch(it) }
                 SchoolSection(app)
                 MemorySection(app)
@@ -117,28 +122,65 @@ fun SettingsScreen(app: VegaApp, onBack: () -> Unit) {
     }
 }
 
+// ------------------------------------------------------------------ Diagnostica
+
+@Composable
+private fun DiagnosticsSection(app: VegaApp) {
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<Diagnostics.Check>>(emptyList()) }
+    val lastError by app.gemini.lastError.collectAsState()
+
+    SectionHeader("Diagnostica")
+    GlassCard {
+        Column(Modifier.padding(18.dp)) {
+            Text("Controlla rete, chiave, modelli e voce in un colpo solo.", style = VegaType.BodyDim)
+            Spacer(Modifier.height(12.dp))
+            PrimaryButton(if (running) "Controllo…" else "Esegui la diagnostica", enabled = !running) {
+                running = true
+                scope.launch {
+                    results = runCatching { Diagnostics.run(app) }.getOrElse { listOf(Diagnostics.Check("Errore", false, it.message ?: "")) }
+                    running = false
+                }
+            }
+            results.forEach { c ->
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.Top) {
+                    Box(Modifier.padding(top = 6.dp)) { StatusDot(if (c.ok) VegaColors.Ok else VegaColors.Danger) }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(c.name, style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+                        Text(c.detail, style = VegaType.BodyDim.copy(fontSize = 12.sp))
+                    }
+                }
+            }
+            if (results.isEmpty() && lastError != null) {
+                Spacer(Modifier.height(12.dp))
+                Text("Ultimo errore: $lastError", style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Muted))
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ Intelligenza
 
 @Composable
 private fun IntelligenceSection(app: VegaApp, ctx: Context) {
-    val scope = rememberCoroutineScope()
     val key by app.prefs.geminiKey.state.collectAsState()
     val model by app.prefs.chatModel.state.collectAsState()
     var reveal by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var testing by remember { mutableStateOf(false) }
 
     SectionHeader("Intelligenza")
     GlassCard {
         Column(Modifier.padding(18.dp)) {
             Text("Chiave Gemini", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
             Spacer(Modifier.height(4.dp))
-            Text("Resta solo su questo telefono.", style = VegaType.BodyDim)
+            Text("Resta solo su questo telefono. Le chiavi nuove iniziano con «AQ.», quelle vecchie con «AIza».", style = VegaType.BodyDim)
             Spacer(Modifier.height(12.dp))
             InputField(
                 value = key,
                 onChange = { app.prefs.geminiKey.set(it.trim()) },
-                placeholder = "Incolla qui la chiave (AIza…)",
+                placeholder = "Incolla qui la chiave",
                 secret = !reveal,
                 trailing = {
                     Text(
@@ -149,26 +191,8 @@ private fun IntelligenceSection(app: VegaApp, ctx: Context) {
                 },
             )
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                PrimaryButton(if (testing) "Provo…" else "Prova connessione", enabled = !testing) {
-                    testing = true
-                    testResult = null
-                    scope.launch {
-                        testResult = testConnection(app)
-                        testing = false
-                    }
-                }
-                Pill("Ottieni una chiave") {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            }
-            testResult?.let { (ok, message) ->
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusDot(if (ok) VegaColors.Ok else VegaColors.Danger)
-                    Spacer(Modifier.width(10.dp))
-                    Text(message, style = VegaType.BodyDim.copy(color = VegaColors.Text))
-                }
+            Pill("Ottieni una chiave") {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
         RowDivider()
@@ -182,7 +206,7 @@ private fun IntelligenceSection(app: VegaApp, ctx: Context) {
                 )
             }
             Text(
-                "Se un modello è sovraccarico o ha finito la quota gratuita, Vega passa da sola al successivo.",
+                "In automatico: saluti e domande brevi → modello veloce; richieste normali → Flash; presentazioni, ricerche, analisi → modello più potente con ragionamento alto. Se un modello è pieno o non disponibile passa al successivo.",
                 style = VegaType.BodyDim.copy(fontSize = 12.sp),
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
             )
@@ -190,16 +214,25 @@ private fun IntelligenceSection(app: VegaApp, ctx: Context) {
     }
 }
 
-private suspend fun testConnection(app: VegaApp): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-    val started = System.currentTimeMillis()
-    try {
-        val models = if (app.prefs.chatModel.value == Prefs.AUTO) GeminiApi.CHAT_MODELS
-        else listOf(app.prefs.chatModel.value) + GeminiApi.CHAT_MODELS
-        val body = JSONObject().put("contents", JSONArray().put(ChatEngine.userText("Rispondi solo: ok")))
-        val (_, model) = app.gemini.withFallback(models) { m -> app.gemini.generate(m, body, 20_000) }
-        true to "Funziona · $model · ${System.currentTimeMillis() - started} ms"
-    } catch (e: Exception) {
-        false to GeminiApi.friendly(e)
+// ------------------------------------------------------------------ Personalità
+
+@Composable
+private fun PersonalitySection(app: VegaApp) {
+    val instructions by app.prefs.customInstructions.state.collectAsState()
+    SectionHeader("Personalità e istruzioni")
+    GlassCard {
+        Column(Modifier.padding(18.dp)) {
+            Text("Come deve comportarsi Vega", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+            Spacer(Modifier.height(4.dp))
+            Text("Scrivi qui le tue regole, oppure dille a voce («d'ora in poi rispondimi in modo più breve»).", style = VegaType.BodyDim)
+            Spacer(Modifier.height(12.dp))
+            InputField(
+                value = instructions,
+                onChange = { app.prefs.customInstructions.set(it) },
+                placeholder = "es. Chiamami capo. Rispondi in modo diretto. Quando ti chiedo ricette dammi solo ingredienti e passaggi.",
+                singleLine = false,
+            )
+        }
     }
 }
 
@@ -213,6 +246,7 @@ private fun VoiceSection(app: VegaApp) {
     val style by app.prefs.voiceStyle.state.collectAsState()
     val rate by app.prefs.systemRate.state.collectAsState()
     val inUse by app.speaker.engineInUse.collectAsState()
+    val voiceError by app.speaker.lastError.collectAsState()
 
     SectionHeader("Voce")
     GlassCard {
@@ -224,6 +258,10 @@ private fun VoiceSection(app: VegaApp) {
             if (inUse.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
                 Text("Ultima risposta letta con: $inUse", style = VegaType.BodyDim.copy(fontSize = 12.sp))
+            }
+            if (engine == Prefs.ENGINE_GEMINI && voiceError != null) {
+                Spacer(Modifier.height(6.dp))
+                Text("La voce Gemini non ha funzionato: $voiceError", style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Amber))
             }
         }
         if (engine == Prefs.ENGINE_GEMINI) {
@@ -286,24 +324,29 @@ private fun VoiceChip(name: String, description: String, selected: Boolean, onCl
 
 // ------------------------------------------------------------------ Ascolto
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
     val scope = rememberCoroutineScope()
     val wake by app.prefs.wakeWord.state.collectAsState()
+    val phrase by app.prefs.wakePhrase.state.collectAsState()
+    val aliases by app.prefs.wakeAliases.state.collectAsState()
     val overlay by app.prefs.overlay.state.collectAsState()
     val haptics by app.prefs.haptics.state.collectAsState()
     val pause by app.prefs.endPause.state.collectAsState()
     val modelState by app.voskModels.state.collectAsState()
     val overlayAllowed = remember(tick) { Access.overlay(ctx) }
 
+    var training by remember { mutableStateOf(false) }
+    var trainingStep by remember { mutableIntStateOf(0) }
+    val heard = remember { mutableStateListOf<String>() }
+
     SectionHeader("Ascolto")
     GlassCard {
-        ToggleRow("«Ehi Vega»", "Ascolta sempre, anche a schermo spento. Il riconoscimento avviene sul telefono.", wake) { on ->
+        ToggleRow("Parola d'attivazione", "Ascolta sempre, anche a schermo spento. Il riconoscimento avviene sul telefono.", wake) { on ->
             app.prefs.wakeWord.set(on)
             if (on) {
-                scope.launch {
-                    if (app.voskModels.ensure()) VegaService.start(ctx)
-                }
+                scope.launch { if (app.voskModels.ensure()) VegaService.start(ctx) }
             } else {
                 VegaService.stop(ctx)
             }
@@ -327,6 +370,58 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
                         trackColor = VegaColors.Line,
                     )
                 }
+            }
+        }
+        RowDivider()
+        Column(Modifier.padding(18.dp)) {
+            Text("Frase", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+            Spacer(Modifier.height(4.dp))
+            Text("Meglio due parole facili da distinguere, tipo «ehi vega» o «ok computer».", style = VegaType.BodyDim)
+            Spacer(Modifier.height(10.dp))
+            InputField(value = phrase, onChange = { app.prefs.wakePhrase.set(it.lowercase()) }, placeholder = "ehi vega")
+            Spacer(Modifier.height(14.dp))
+            Text("Allenamento", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Dilla 3 volte: Vega impara come il riconoscimento offline sente la TUA voce e da lì in poi ti capisce molto meglio.",
+                style = VegaType.BodyDim,
+            )
+            Spacer(Modifier.height(12.dp))
+            if (training) {
+                Text(
+                    if (trainingStep == 0) "Preparo…" else "Di' «$phrase» adesso ($trainingStep di 3)",
+                    style = VegaType.Caption.copy(fontSize = 18.sp, color = VegaColors.Cyan),
+                )
+            } else {
+                PrimaryButton("Allena la parola d'attivazione") {
+                    training = true
+                    trainingStep = 0
+                    heard.clear()
+                    scope.launch {
+                        if (app.voskModels.ensure()) {
+                            for (i in 1..3) {
+                                trainingStep = i
+                                val u = app.voice.record(preRollMs = 0, endPauseMs = 700, maxMs = 4_000, noSpeechMs = 6_000)
+                                val text = WakeWord.normalize(u?.localText.orEmpty())
+                                if (text.length >= 4) heard.add(text)
+                            }
+                            if (heard.isNotEmpty()) app.prefs.wakeAliases.set((app.prefs.wakeAliases.value + heard).distinct().takeLast(12))
+                        }
+                        training = false
+                    }
+                }
+            }
+            if (aliases.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text("Varianti imparate", style = VegaType.BodyDim)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    aliases.forEach { a ->
+                        Pill("«$a»  ✕") { app.prefs.wakeAliases.set(aliases - a) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("Togli quelle troppo comuni (es. una parola che dici spesso), altrimenti Vega si attiva per sbaglio.", style = VegaType.BodyDim.copy(fontSize = 12.sp))
             }
         }
         RowDivider()
@@ -357,7 +452,9 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
 
 @Composable
 private fun MessagesSection(app: VegaApp, ctx: Context, tick: Int) {
-    val announce by app.prefs.announce.state.collectAsState()
+    val proactive by app.prefs.proactive.state.collectAsState()
+    val rules by app.prefs.messageRules.state.collectAsState()
+    val mode by app.prefs.announceMode.state.collectAsState()
     val onlyHeadphones by app.prefs.announceOnlyHeadphones.state.collectAsState()
     val access = remember(tick) { Access.notificationListener(ctx) }
 
@@ -370,12 +467,125 @@ private fun MessagesSection(app: VegaApp, ctx: Context, tick: Int) {
             leading = { StatusDot(if (access) VegaColors.Ok else VegaColors.Amber) },
         )
         RowDivider()
-        ToggleRow("Leggimi i nuovi messaggi", "Annuncia chi ti scrive; poi puoi dire «rispondi…» senza «Ehi Vega».", announce) {
-            app.prefs.announce.set(it)
+        ToggleRow(
+            "Valuta i messaggi in arrivo",
+            "Vega legge ogni messaggio, decide se è importante con le tue regole e ti avvisa con un riassunto e una risposta pronta.",
+            proactive,
+        ) { app.prefs.proactive.set(it) }
+        if (proactive) {
+            Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 16.dp)) {
+                Text("Le tue regole", style = VegaType.BodyDim)
+                Spacer(Modifier.height(8.dp))
+                InputField(
+                    value = rules,
+                    onChange = { app.prefs.messageRules.set(it) },
+                    placeholder = "es. Se scrive mamma è sempre importante.\nIgnora il gruppo del calcetto.\nAvvisami se qualcuno chiede di vederci.",
+                    singleLine = false,
+                )
+            }
+        }
+        RowDivider()
+        Column(Modifier.padding(18.dp)) {
+            Text("Leggimeli ad alta voce", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+            Spacer(Modifier.height(4.dp))
+            Text("Dopo la lettura puoi dire «rispondi…» senza la parola d'attivazione.", style = VegaType.BodyDim)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("No", selected = mode == "off") { app.prefs.announceMode.set("off") }
+                Pill("Solo importanti", selected = mode == "important") { app.prefs.announceMode.set("important") }
+                Pill("Tutti", selected = mode == "all") { app.prefs.announceMode.set("all") }
+            }
         }
         RowDivider()
         ToggleRow("Solo con le cuffie", "Legge ad alta voce solo se hai cuffie collegate.", onlyHeadphones) {
             app.prefs.announceOnlyHeadphones.set(it)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Routine
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RoutinesSection(app: VegaApp) {
+    val routines by app.prefs.routines.collectAsState()
+    var adding by remember { mutableStateOf(false) }
+    var time by remember { mutableStateOf("07:30") }
+    var prompt by remember { mutableStateOf("") }
+    val days = remember { mutableStateListOf<Int>() }
+    val dayNames = listOf("L", "M", "M", "G", "V", "S", "D")
+
+    SectionHeader("Routine")
+    GlassCard {
+        if (routines.isEmpty() && !adding) {
+            Text(
+                "A un orario Vega fa qualcosa da sola: «ogni mattina alle 7:30 dimmi meteo, agenda e compiti». Puoi anche chiederlo a voce.",
+                style = VegaType.BodyDim,
+                modifier = Modifier.padding(18.dp),
+            )
+        }
+        routines.forEachIndexed { i, r ->
+            if (i > 0) RowDivider()
+            val dayText = if (r.days.isEmpty()) "tutti i giorni" else r.days.sorted().joinToString(" ") { dayNames[it - 1] }
+            SettingRow(
+                title = "%02d:%02d · %s".format(r.hour, r.minute, dayText),
+                subtitle = r.prompt,
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        VegaSwitch(r.enabled) { on ->
+                            val updated = r.copy(enabled = on)
+                            app.prefs.saveRoutines(routines.map { if (it.id == r.id) updated else it })
+                            if (on) Scheduler.schedule(app, updated) else Scheduler.cancel(app, r.id)
+                        }
+                        IconButton(onClick = {
+                            app.prefs.saveRoutines(routines.filter { it.id != r.id })
+                            Scheduler.cancel(app, r.id)
+                        }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Elimina", tint = VegaColors.Muted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
+            )
+        }
+        if (adding) {
+            if (routines.isNotEmpty()) RowDivider()
+            Column(Modifier.padding(18.dp)) {
+                Text("Orario", style = VegaType.BodyDim)
+                Spacer(Modifier.height(6.dp))
+                InputField(value = time, onChange = { time = it }, placeholder = "07:30")
+                Spacer(Modifier.height(12.dp))
+                Text("Giorni (nessuno = tutti)", style = VegaType.BodyDim)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    dayNames.forEachIndexed { idx, name ->
+                        val d = idx + 1
+                        Pill(name, selected = d in days) { if (d in days) days.remove(d) else days.add(d) }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Cosa deve fare", style = VegaType.BodyDim)
+                Spacer(Modifier.height(6.dp))
+                InputField(value = prompt, onChange = { prompt = it }, placeholder = "es. Dimmi che tempo fa, cosa ho in agenda e se ho messaggi importanti", singleLine = false)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PrimaryButton("Salva") {
+                        val parts = time.split(":").mapNotNull { it.trim().toIntOrNull() }
+                        if (parts.isNotEmpty() && prompt.isNotBlank()) {
+                            val routine = Routine(hour = parts[0].coerceIn(0, 23), minute = parts.getOrElse(1) { 0 }.coerceIn(0, 59), days = days.toSet(), prompt = prompt.trim())
+                            app.prefs.saveRoutines(routines + routine)
+                            Scheduler.schedule(app, routine)
+                            adding = false
+                            prompt = ""
+                            days.clear()
+                        }
+                    }
+                    Pill("Annulla") { adding = false }
+                }
+            }
+        } else {
+            Box(Modifier.padding(18.dp)) {
+                Pill("Nuova routine", icon = VegaIcons.NewChat) { adding = true }
+            }
         }
     }
 }
@@ -390,16 +600,16 @@ private fun PermissionsSection(ctx: Context, tick: Int, request: (Array<String>)
             PermItem("Calendario", "Leggere e creare eventi", Access.granted(ctx, Manifest.permission.READ_CALENDAR) && Access.granted(ctx, Manifest.permission.WRITE_CALENDAR)) {
                 request(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
             },
-            PermItem("Contatti e chiamate", "«Chiama mamma»", Access.granted(ctx, Manifest.permission.READ_CONTACTS) && Access.granted(ctx, Manifest.permission.CALL_PHONE)) {
+            PermItem("Contatti e chiamate", "«Chiama Marco»", Access.granted(ctx, Manifest.permission.READ_CONTACTS) && Access.granted(ctx, Manifest.permission.CALL_PHONE)) {
                 request(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE))
             },
             PermItem("Controllo del telefono", "Accessibilità: leggere lo schermo e usare le app", Access.accessibility(ctx)) {
                 ctx.openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             },
-            PermItem("Notifiche di Vega", "Per la notifica «in ascolto»", Build.VERSION.SDK_INT < 33 || Access.granted(ctx, Manifest.permission.POST_NOTIFICATIONS)) {
+            PermItem("Notifiche di Vega", "Avvisi, promemoria, routine", Build.VERSION.SDK_INT < 33 || Access.granted(ctx, Manifest.permission.POST_NOTIFICATIONS)) {
                 if (Build.VERSION.SDK_INT >= 33) request(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
             },
-            PermItem("Batteria senza limiti", "Così Samsung non chiude Vega in background", Access.unrestrictedBattery(ctx)) {
+            PermItem("Batteria senza limiti", "Così Samsung non chiude Vega e non le toglie internet", Access.unrestrictedBattery(ctx)) {
                 ctx.openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             },
             PermItem("Installare aggiornamenti", "Per l'aggiornatore automatico", Access.installUpdates(ctx)) {
@@ -425,6 +635,15 @@ private fun PermissionsSection(ctx: Context, tick: Int, request: (Array<String>)
                 },
             )
         }
+        RowDivider()
+        SettingRow(
+            "Dati e internet di Vega",
+            "Se la diagnostica dice che la rete è bloccata: consenti dati in background e con Risparmio dati",
+            onClick = {
+                ctx.openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+            },
+            leading = { StatusDot(VegaColors.Cyan) },
+        )
     }
     Text(
         "Se «Controllo del telefono» è disattivato e non si attiva: Impostazioni → App → Vega → ⋮ → «Consenti impostazioni con restrizioni».",
@@ -454,15 +673,11 @@ private fun SchoolSection(app: VegaApp) {
 
 @Composable
 private fun MemorySection(app: VegaApp) {
-    val notes by app.prefs.notes.collectAsState()
+    val notes by app.prefs.notes.state.collectAsState()
     SectionHeader("Cose da ricordare")
     GlassCard {
         if (notes.isEmpty()) {
-            Text(
-                "Di' «ricordati che…» e Vega se lo segna qui.",
-                style = VegaType.BodyDim,
-                modifier = Modifier.padding(18.dp),
-            )
+            Text("Di' «ricordati che…» e Vega se lo segna qui.", style = VegaType.BodyDim, modifier = Modifier.padding(18.dp))
         }
         notes.forEachIndexed { i, note ->
             if (i > 0) RowDivider()
@@ -478,7 +693,7 @@ private fun MemorySection(app: VegaApp) {
 // ------------------------------------------------------------------ Aggiornamenti
 
 @Composable
-private fun UpdatesSection(app: VegaApp, scope: kotlinx.coroutines.CoroutineScope) {
+private fun UpdatesSection(app: VegaApp, scope: CoroutineScope) {
     val state by app.updater.state.collectAsState()
     val auto by app.prefs.autoUpdate.state.collectAsState()
     SectionHeader("Aggiornamenti")
@@ -514,6 +729,7 @@ private fun InputField(
     onChange: (String) -> Unit,
     placeholder: String,
     secret: Boolean = false,
+    singleLine: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(14.dp)
@@ -529,11 +745,12 @@ private fun InputField(
         BasicTextField(
             value = value,
             onValueChange = onChange,
-            singleLine = true,
+            singleLine = singleLine,
+            minLines = if (singleLine) 1 else 3,
             textStyle = VegaType.Body,
             cursorBrush = SolidColor(VegaColors.Cyan),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-            modifier = Modifier.weight(1f).padding(vertical = 14.dp),
+            modifier = Modifier.weight(1f).padding(vertical = 14.dp).heightIn(max = 220.dp),
             decorationBox = { inner ->
                 Box {
                     if (value.isEmpty()) Text(placeholder, style = VegaType.Body.copy(color = VegaColors.Muted))

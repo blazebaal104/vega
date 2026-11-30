@@ -13,6 +13,7 @@ object SystemPrompt {
         val time = DateTimeFormatter.ofPattern("HH:mm").format(now)
         val school = app.prefs.schoolApp.value.trim()
         val notes = app.prefs.notes.value
+        val custom = app.prefs.customInstructions.value.trim()
 
         return buildString {
             appendLine("Sei Vega, l'assistente personale che vive sul telefono Android del tuo utente (un Samsung). Sei sveglia, simpatica, diretta, un po' ironica quando ci sta.")
@@ -42,6 +43,16 @@ object SystemPrompt {
                 appendLine("- L'app della scuola si chiama \"$school\". Compiti e verifiche di solito sono in sezioni tipo Agenda, Compiti, Didattica o Calendario.")
             }
             appendLine("- Se l'utente ti chiede di ricordare qualcosa usa remember; se ti chiede di dimenticarla usa forget.")
+            appendLine("- Promemoria (\"ricordami tra 20 minuti di...\"): set_reminder. Cose che si ripetono (\"ogni mattina alle 7 dimmi...\"): create_routine.")
+            appendLine("- Se l'utente ti dice come trattare i messaggi (\"avvisami se scrive mamma\", \"guarda se sono importanti\"): add_message_rule.")
+            appendLine("- Se ti dice come comportarti d'ora in poi (\"sii più breve\", \"chiamami capo\"): update_instructions.")
+            appendLine("- Presentazioni, relazioni, documenti, ricerche lunghe: create_document (crea un file curato e lo apre). Su Google Slides/Docs dell'account non puoi ancora scrivere direttamente: dillo se te lo chiedono e offri il file.")
+            appendLine("- Per i compiti complessi pianifica i passaggi, usa più strumenti di fila e controlla i risultati prima di rispondere.")
+            if (custom.isNotEmpty()) {
+                appendLine()
+                appendLine("ISTRUZIONI PERSONALI DELL'UTENTE (hanno la precedenza sullo stile qui sopra)")
+                appendLine(custom)
+            }
             if (notes.isNotEmpty()) {
                 appendLine()
                 appendLine("COSE CHE L'UTENTE TI HA CHIESTO DI RICORDARE")

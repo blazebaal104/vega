@@ -1,32 +1,50 @@
 package com.blazebaal.vega.ai
 
+import android.content.Context
+import android.net.ConnectivityManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 /** Errore restituito da Gemini, con il codice HTTP per decidere se riprovare o cambiare modello. */
 class GeminiException(val code: Int, val status: String, val detail: String) : IOException(detail) {
+    val badKey: Boolean
+        get() = code == 401 || status == "UNAUTHENTICATED" ||
+            detail.contains("API key", ignoreCase = true) || detail.contains("API_KEY", ignoreCase = true)
+
     /** Sovraccarico o errore temporaneo: ha senso riprovare. */
     val transient: Boolean get() = code == 500 || code == 502 || code == 503 || code == 504
-    /** Quota finita per questo modello: si passa al modello successivo. */
+
+    /** Quota finita per questo modello: si passa al successivo. */
     val quota: Boolean get() = code == 429
-    /** Modello inesistente o non disponibile per questa chiave. */
-    val modelUnavailable: Boolean get() = code == 404 || (code == 400 && detail.contains("model", ignoreCase = true) && detail.contains("not", ignoreCase = true))
-    val badKey: Boolean get() = code == 401 || code == 403 || detail.contains("API key", ignoreCase = true) || status == "UNAUTHENTICATED"
+
+    /** Modello inesistente, non disponibile per il piano gratuito o che non accetta un'opzione. */
+    val modelUnavailable: Boolean get() = !badKey && (code == 404 || code == 403 || code == 400)
 }
+
+/** Problema di connessione (nessuna rete, DNS, connessione rifiutata): inutile provare altri modelli. */
+class NetworkException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
  * Accesso REST all'API Gemini.
- *
- * Il problema di prima (errore 503 "high demand") nasceva dall'usare un solo modello:
- * ora ogni richiesta prova una catena di modelli, riprovando quelli sovraccarichi.
+ * - Ogni richiesta prova una catena di modelli (sovraccarico, quota, modello non disponibile → il successivo).
+ * - I problemi di rete invece falliscono subito, senza minuti di tentativi inutili.
  */
-class GeminiApi(private val key: () -> String) {
+class GeminiApi(private val context: Context, private val key: () -> String) {
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    /** Ultimo errore tecnico (per la diagnostica). */
+    val lastError: StateFlow<String?> = _lastError
 
     fun hasKey(): Boolean = key().isNotBlank()
 
@@ -39,6 +57,8 @@ class GeminiApi(private val key: () -> String) {
             if (code !in 200..299) throw errorFrom(code, conn)
             val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             return JSONObject(raw)
+        } catch (e: IOException) {
+            throw classify(e)
         } finally {
             conn.disconnect()
         }
@@ -46,7 +66,7 @@ class GeminiApi(private val key: () -> String) {
 
     /** Chiamata in streaming (Server-Sent Events): [onChunk] riceve ogni pezzo appena arriva. */
     fun stream(model: String, body: JSONObject, isCancelled: () -> Boolean, onChunk: (JSONObject) -> Unit) {
-        val conn = open("$BASE/models/$model:streamGenerateContent?alt=sse", 60_000)
+        val conn = open("$BASE/models/$model:streamGenerateContent?alt=sse", 45_000)
         try {
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
@@ -60,52 +80,69 @@ class GeminiApi(private val key: () -> String) {
                     onChunk(JSONObject(payload))
                 }
             }
+        } catch (e: IOException) {
+            throw classify(e)
         } finally {
             conn.disconnect()
         }
     }
 
-    /**
-     * Prova i modelli in ordine. Su sovraccarico (5xx) riprova lo stesso modello una volta,
-     * su quota finita (429) o modello inesistente passa subito al successivo.
-     * Restituisce il risultato e il modello che ha risposto.
-     */
+    /** Prova i modelli in ordine e restituisce il risultato insieme al modello che ha risposto. */
     suspend fun <T> withFallback(models: List<String>, block: suspend (model: String) -> T): Pair<T, String> {
         if (!hasKey()) throw GeminiException(401, "NO_KEY", "Manca la chiave Gemini")
         var last: Exception? = null
         for (model in models) {
             for (attempt in 0..1) {
                 try {
-                    return block(model) to model
+                    val result = block(model)
+                    _lastError.value = null
+                    return result to model
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: GeminiException) {
                     last = e
+                    _lastError.value = "$model → HTTP ${e.code} ${e.status}: ${e.detail.take(200)}"
                     when {
                         e.badKey -> throw e
                         e.quota || e.modelUnavailable -> break
-                        e.transient -> delay(700L + attempt * 900L)
+                        e.transient -> delay(600L + attempt * 900L)
                         else -> throw e
                     }
+                } catch (e: NetworkException) {
+                    _lastError.value = "$model → rete: ${e.message}"
+                    if (attempt == 0) delay(700) else throw e
                 } catch (e: IOException) {
                     last = e
-                    if (e is UnknownHostException) throw e
-                    delay(500)
+                    _lastError.value = "$model → ${e.javaClass.simpleName}: ${e.message}"
+                    delay(400)
                 }
             }
         }
         throw last ?: IOException("Nessun modello disponibile")
     }
 
-    private fun open(url: String, timeoutMs: Int): HttpURLConnection =
-        (URL(url).openConnection() as HttpURLConnection).apply {
+    private fun open(url: String, timeoutMs: Int): HttpURLConnection {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val network = cm.activeNetwork ?: throw NetworkException("nessuna rete attiva")
+        // Apre la connessione esplicitamente sulla rete attiva del telefono.
+        val conn = network.openConnection(URL(url)) as HttpURLConnection
+        return conn.apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = 15_000
+            connectTimeout = 10_000
             readTimeout = timeoutMs
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("x-goog-api-key", key().trim())
         }
+    }
+
+    private fun classify(e: IOException): IOException = when (e) {
+        is GeminiException, is NetworkException -> e
+        is UnknownHostException -> NetworkException("impossibile trovare il server di Google (DNS): ${e.message}", e)
+        is ConnectException, is NoRouteToHostException -> NetworkException("connessione rifiutata: ${e.message}", e)
+        is SSLException -> NetworkException("errore di sicurezza della connessione: ${e.message}", e)
+        else -> e
+    }
 
     private fun errorFrom(code: Int, conn: HttpURLConnection): GeminiException {
         val raw = runCatching { conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } }.getOrNull().orEmpty()
@@ -118,36 +155,51 @@ class GeminiApi(private val key: () -> String) {
     companion object {
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
 
-        /** Catena per la conversazione: dal più bravo al più leggero. */
+        /** Modelli per livello di difficoltà della richiesta. */
+        val LIGHT_MODELS = listOf("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
         val CHAT_MODELS = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        val DEEP_MODELS = listOf("gemini-4-argon", "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-3.6-flash")
 
-        /** Catena per trascrivere l'audio: prima i modelli veloci. */
         val TRANSCRIBE_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
-
         val TTS_MODELS = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview")
 
         /** Modelli selezionabili nelle impostazioni. */
         val SELECTABLE = listOf(
-            "auto" to "Automatico (consigliato)",
-            "gemini-3.8-flash" to "Gemini 3.8 Flash",
-            "gemini-3.6-flash" to "Gemini 3.6 Flash",
-            "gemini-3.5-flash-lite" to "Gemini 3.5 Flash-Lite (più veloce)",
-            "gemini-4-argon" to "Gemini 4 Argon (il più intelligente, se disponibile)",
+            "auto" to "Automatico: sceglie in base alla richiesta",
+            "gemini-3.1-flash-lite" to "Sempre veloce (3.1 Flash-Lite)",
+            "gemini-3.8-flash" to "Sempre bilanciato (3.8 Flash)",
+            "gemini-4-argon" to "Sempre il più intelligente (4 Argon, se disponibile)",
         )
+
+        fun shortName(model: String): String = model
+            .removePrefix("gemini-")
+            .replace("-preview", "")
+            .replace("flash-lite", "Flash-Lite")
+            .replace("flash", "Flash")
+            .replace("pro", "Pro")
+            .replace("argon", "Argon")
+            .replace("-", " ")
 
         /** Messaggio comprensibile (e pronunciabile) per l'utente. */
         fun friendly(e: Throwable): String = when {
             e is GeminiException && e.status == "NO_KEY" ->
                 "Mi manca la chiave Gemini. Aprimi le impostazioni e incollala lì."
             e is GeminiException && e.badKey ->
-                "La chiave Gemini non funziona. Controlla di averla copiata tutta nelle impostazioni."
+                "La chiave Gemini non viene accettata. Controlla di averla copiata tutta nelle impostazioni."
             e is GeminiException && e.quota ->
                 "Ho finito le richieste gratuite di Gemini per adesso. Riprova tra un minuto."
             e is GeminiException && e.transient ->
                 "I server di Gemini sono pieni in questo momento. Riprova tra poco."
-            e is UnknownHostException -> "Non sono connessa a internet."
+            e is NetworkException ->
+                "Non riesco a raggiungere Gemini. Controlla la connessione o apri la diagnostica nelle impostazioni."
             e is SocketTimeoutException -> "Gemini ci sta mettendo troppo a rispondere. Riprova."
-            else -> "Qualcosa è andato storto: ${e.message ?: e.javaClass.simpleName}"
+            else -> "Qualcosa è andato storto."
+        }
+
+        /** Dettaglio tecnico da mostrare sotto il messaggio (non viene letto ad alta voce). */
+        fun technical(e: Throwable): String = when (e) {
+            is GeminiException -> "HTTP ${e.code} ${e.status} · ${e.detail.take(160)}"
+            else -> "${e.javaClass.simpleName}: ${e.message?.take(160) ?: ""}"
         }
     }
 }

@@ -9,7 +9,14 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 
-data class Turn(val fromUser: Boolean, val text: String, val time: Long = System.currentTimeMillis())
+data class Turn(
+    val fromUser: Boolean,
+    val text: String,
+    val time: Long = System.currentTimeMillis(),
+    /** Modello che ha risposto (solo per le risposte di Vega). */
+    val model: String? = null,
+    val detail: String? = null,
+)
 
 data class Conversation(val id: String, val started: Long, val updated: Long, val turns: List<Turn>) {
     val title: String
@@ -62,7 +69,7 @@ class ConversationStore(context: Context) {
             val arr = JSONArray()
             snapshot.forEach { c ->
                 val turns = JSONArray()
-                c.turns.forEach { t -> turns.put(JSONObject().put("u", t.fromUser).put("x", t.text).put("t", t.time)) }
+                c.turns.forEach { t -> turns.put(JSONObject().put("u", t.fromUser).put("x", t.text).put("t", t.time).put("m", t.model ?: "").put("d", t.detail ?: "")) }
                 arr.put(JSONObject().put("id", c.id).put("s", c.started).put("up", c.updated).put("turns", turns))
             }
             val tmp = File(file.parentFile, file.name + ".tmp")
@@ -83,7 +90,7 @@ class ConversationStore(context: Context) {
                 updated = o.getLong("up"),
                 turns = List(turns.length()) { j ->
                     val t = turns.getJSONObject(j)
-                    Turn(t.getBoolean("u"), t.getString("x"), t.getLong("t"))
+                    Turn(t.getBoolean("u"), t.getString("x"), t.getLong("t"), t.optString("m").ifBlank { null }, t.optString("d").ifBlank { null })
                 },
             )
         }.sortedByDescending { it.updated }

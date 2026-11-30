@@ -64,7 +64,7 @@ fun OverlayCard(app: VegaApp, onClose: () -> Unit) {
         Phase.LISTENING -> caption.ifBlank { "Dimmi pure…" }
         Phase.TRANSCRIBING -> caption.ifBlank { "…" }
         Phase.THINKING -> lastQuestion ?: "…"
-        Phase.SPEAKING, Phase.IDLE -> error ?: lastAnswer ?: ""
+        Phase.SPEAKING, Phase.IDLE -> error?.message ?: lastAnswer ?: ""
     }
 
     val shape = RoundedCornerShape(30.dp)

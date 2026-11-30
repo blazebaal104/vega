@@ -7,45 +7,74 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Quanto è impegnativa una richiesta: decide modello e livello di ragionamento. */
+enum class Tier(val label: String) { LIGHT("veloce"), NORMAL("bilanciato"), DEEP("ragionamento") }
+
+data class Reply(val text: String, val model: String?, val tier: Tier)
+
 /**
  * Conversazione con Gemini usando il "function calling": il modello decide se rispondere a parole
  * o usare uno strumento; il ciclo continua finché non arriva una risposta finale.
+ *
+ * In automatico sceglie il modello in base alla richiesta: "ciao come va" va al modello leggero,
+ * "fammi una presentazione sui benedettini" al modello più potente con ragionamento alto.
  */
 class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
 
     @Volatile
     private var lastModel: String? = null
 
-    /** Modello che ha risposto per ultimo (mostrato nelle impostazioni). */
-    @Volatile
-    var lastUsedModel: String? = null
-        private set
-
     fun reset() {
         lastModel = null
     }
 
-    private fun models(): List<String> {
+    /** Sceglie il livello della richiesta con regole veloci (nessuna chiamata in più). */
+    fun classify(text: String): Tier {
+        val t = text.lowercase().trim()
+        val deep = DEEP_HINTS.any { t.contains(it) } || t.length > 240
+        if (deep) return Tier.DEEP
+        val words = t.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val needsTools = TOOL_HINTS.any { t.contains(it) }
+        val smallTalk = SMALL_TALK.any { t.startsWith(it) || t == it }
+        return if (!needsTools && (smallTalk || words.size <= 4) && t.length < 60) Tier.LIGHT else Tier.NORMAL
+    }
+
+    private fun models(tier: Tier): List<String> {
         val chosen = prefs.chatModel.value
-        val chain = GeminiApi.CHAT_MODELS
-        return if (chosen == Prefs.AUTO) chain else listOf(chosen) + chain.filter { it != chosen }
+        val chain = when (tier) {
+            Tier.LIGHT -> GeminiApi.LIGHT_MODELS
+            Tier.NORMAL -> GeminiApi.CHAT_MODELS
+            Tier.DEEP -> GeminiApi.DEEP_MODELS
+        }
+        return if (chosen == Prefs.AUTO) chain else listOf(chosen) + GeminiApi.CHAT_MODELS.filter { it != chosen }
     }
 
     suspend fun converse(
         history: MutableList<JSONObject>,
         systemPrompt: String,
         tools: JSONArray,
+        tier: Tier,
         execute: suspend (name: String, args: JSONObject) -> JSONObject,
-    ): String = withContext(Dispatchers.IO) {
+    ): Reply = withContext(Dispatchers.IO) {
         var answer: String? = null
+        var usedModel: String? = null
+        var thinking = tier == Tier.DEEP
         for (step in 0 until MAX_STEPS) {
-            val (response, model) = api.withFallback(models()) { model ->
+            val (response, model) = api.withFallback(models(tier)) { model ->
                 // Se cambia modello, le "firme" del ragionamento del modello precedente non valgono più.
                 if (lastModel != null && model != lastModel) neutralizeSignatures(history)
-                api.generate(model, request(history, systemPrompt, tools))
+                try {
+                    api.generate(model, request(history, systemPrompt, tools, thinking), timeoutMs = if (thinking) 120_000 else 60_000)
+                } catch (e: GeminiException) {
+                    // Il modello non accetta il livello di ragionamento: riprova senza.
+                    if (thinking && e.code == 400 && e.detail.contains("think", ignoreCase = true)) {
+                        thinking = false
+                        api.generate(model, request(history, systemPrompt, tools, false))
+                    } else throw e
+                }
             }
             lastModel = model
-            lastUsedModel = model
+            usedModel = model
 
             val candidate = response.optJSONArray("candidates")?.optJSONObject(0)
             val content = candidate?.optJSONObject("content")
@@ -90,15 +119,48 @@ class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
             }
             history += JSONObject().put("role", "user").put("parts", responses)
         }
-        answer ?: "Ci ho messo troppi passaggi. Prova a chiedermelo in un altro modo."
+        Reply(answer ?: "Ci ho messo troppi passaggi. Prova a chiedermelo in un altro modo.", usedModel, tier)
     }
 
-    private fun request(history: List<JSONObject>, systemPrompt: String, tools: JSONArray): JSONObject =
-        JSONObject()
+    /** Chiamata singola senza strumenti, con risposta JSON (per valutare i messaggi in arrivo, ecc.). */
+    suspend fun jsonTask(prompt: String, tier: Tier = Tier.LIGHT): JSONObject = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("contents", JSONArray().put(userText(prompt)))
+            .put("generationConfig", JSONObject().put("temperature", 0.2).put("responseMimeType", "application/json"))
+        val (response, _) = api.withFallback(models(tier)) { model -> api.generate(model, body, 30_000) }
+        JSONObject(extractText(response).trim().removePrefix("```json").removeSuffix("```").trim())
+    }
+
+    /** Ricerca sul web con Google Search integrato in Gemini: per meteo, notizie, ricette, orari... */
+    suspend fun webAnswer(query: String): String = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("contents", JSONArray().put(userText(
+                "Cerca sul web e rispondi in italiano, in modo conciso e con i dati concreti (numeri, orari, nomi). " +
+                    "Domanda: $query",
+            )))
+            .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        val (response, _) = api.withFallback(GeminiApi.CHAT_MODELS) { model -> api.generate(model, body) }
+        extractText(response).trim()
+    }
+
+    /** Scrive un testo lungo e curato (documenti, presentazioni) con il modello più potente. */
+    suspend fun writeLong(instructions: String): String = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("contents", JSONArray().put(userText(instructions)))
+            .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        val (response, _) = api.withFallback(GeminiApi.DEEP_MODELS) { model -> api.generate(model, body, 180_000) }
+        extractText(response).trim()
+    }
+
+    private fun request(history: List<JSONObject>, systemPrompt: String, tools: JSONArray, thinking: Boolean): JSONObject {
+        val config = JSONObject().put("temperature", 0.8)
+        if (thinking) config.put("thinkingConfig", JSONObject().put("thinkingLevel", "high"))
+        return JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
             .put("contents", JSONArray(history))
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", tools)))
-            .put("generationConfig", JSONObject().put("temperature", 0.8))
+            .put("generationConfig", config)
+    }
 
     private fun neutralizeSignatures(history: List<JSONObject>) {
         for (content in history) {
@@ -113,27 +175,25 @@ class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
         }
     }
 
-    /** Ricerca sul web con Google Search integrato in Gemini: per meteo, notizie, ricette, orari... */
-    suspend fun webAnswer(query: String): String = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-            .put("contents", JSONArray().put(userText(
-                "Cerca sul web e rispondi in italiano, in modo conciso e con i dati concreti (numeri, orari, nomi). " +
-                    "Domanda: $query",
-            )))
-            .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-        val (response, _) = api.withFallback(models()) { model -> api.generate(model, body) }
-        val parts = response.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-        buildString {
-            if (parts != null) for (i in 0 until parts.length()) {
-                val p = parts.getJSONObject(i)
-                if (p.has("text") && !p.optBoolean("thought")) append(p.getString("text"))
-            }
-        }.trim()
-    }
-
     companion object {
-        private const val MAX_STEPS = 12
+        private const val MAX_STEPS = 14
         private const val DUMMY_SIGNATURE = "skip_thought_signature_validator"
+
+        private val DEEP_HINTS = listOf(
+            "presentazione", "slide", "documento", "relazione", "ricerca su", "fai una ricerca", "approfond",
+            "analizza", "confronta", "pianifica", "organizzami", "programma di", "itinerario", "riassumi",
+            "spiegami bene", "dettagliat", "scrivimi un", "scrivimi una", "crea un", "crea una", "creami",
+            "tema su", "saggio", "business plan", "strategia", "risolvi", "dimostra", "esercizio",
+        )
+        private val TOOL_HINTS = listOf(
+            "messagg", "rispondi", "scrivi a", "timer", "svegli", "calendario", "agenda", "domani", "oggi",
+            "musica", "canzone", "volume", "torcia", "chiama", "apri", "meteo", "tempo fa", "compiti",
+            "verific", "ricorda", "promemoria", "batteria", "portami", "naviga", "cerca",
+        )
+        private val SMALL_TALK = listOf(
+            "ciao", "ehi", "hey", "come va", "come stai", "grazie", "buongiorno", "buonasera", "buonanotte",
+            "ok", "perfetto", "chi sei", "che fai", "bravo", "brava", "va bene",
+        )
 
         fun userText(text: String): JSONObject =
             JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text)))
@@ -144,5 +204,16 @@ class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
         fun isPlainUserText(content: JSONObject): Boolean =
             content.optString("role") == "user" &&
                 content.optJSONArray("parts")?.optJSONObject(0)?.has("text") == true
+
+        fun extractText(response: JSONObject): String {
+            val parts = response.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                ?: return ""
+            return buildString {
+                for (i in 0 until parts.length()) {
+                    val p = parts.getJSONObject(i)
+                    if (p.has("text") && !p.optBoolean("thought")) append(p.getString("text"))
+                }
+            }
+        }
     }
 }

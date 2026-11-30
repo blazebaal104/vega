@@ -17,7 +17,10 @@ import android.provider.MediaStore
 import android.view.KeyEvent
 import com.blazebaal.vega.Access
 import com.blazebaal.vega.VegaApp
+import com.blazebaal.vega.Routine
 import com.blazebaal.vega.messages.MessageReplier
+import com.blazebaal.vega.proactive.Documents
+import com.blazebaal.vega.proactive.Scheduler
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -106,6 +109,30 @@ class ToolExecutor(private val app: VegaApp) {
         put(fn("system_action", "Tasto o azione di sistema.",
             P("action", "STRING", "azione", enum = listOf("back", "home", "recents", "notifications", "quick_settings", "lock_screen")),
             required = listOf("action")))
+        put(fn("set_reminder", "Promemoria: a un'ora precisa Vega manda una notifica e lo dice ad alta voce.",
+            P("text", "STRING", "cosa ricordare"),
+            P("at", "STRING", "quando, YYYY-MM-DDTHH:MM (ora locale)"),
+            P("in_minutes", "INTEGER", "in alternativa: tra quanti minuti"),
+            required = listOf("text")))
+        put(fn("create_routine", "Crea una routine che si ripete: a un orario Vega esegue una richiesta (es. ogni mattina alle 7:30 dimmi meteo e agenda).",
+            P("time", "STRING", "orario HH:MM"),
+            P("days", "STRING", "giorni come numeri separati da virgola, 1=lunedì ... 7=domenica; vuoto = tutti i giorni"),
+            P("prompt", "STRING", "cosa deve fare Vega a quell'ora, scritto come una richiesta"),
+            P("speak", "BOOLEAN", "leggere ad alta voce il risultato (predefinito sì)"),
+            required = listOf("time", "prompt")))
+        put(fn("list_routines", "Elenca le routine attive."))
+        put(fn("delete_routine", "Elimina una routine.", P("id", "STRING", "id della routine"), required = listOf("id")))
+        put(fn("add_message_rule", "Aggiunge una regola per valutare i messaggi in arrivo (es. 'se scrive mamma è sempre importante', 'ignora il gruppo calcetto') e attiva la valutazione automatica.",
+            P("rule", "STRING", "la regola, in italiano"), required = listOf("rule")))
+        put(fn("update_instructions", "Cambia come Vega si comporta in generale (es. 'rispondimi sempre in modo breve', 'chiamami capo').",
+            P("text", "STRING", "l'istruzione"),
+            P("mode", "STRING", "append aggiunge, replace sostituisce tutto", enum = listOf("append", "replace")),
+            required = listOf("text")))
+        put(fn("create_document", "Crea un documento o una presentazione curata (ricerca inclusa) e la apre sul telefono. Usalo per presentazioni, relazioni, riassunti, schede, piani.",
+            P("title", "STRING", "titolo"),
+            P("kind", "STRING", "tipo", enum = listOf("presentation", "document")),
+            P("request", "STRING", "cosa deve contenere, con tutti i dettagli chiesti dall'utente"),
+            required = listOf("title", "kind", "request")))
         put(fn("remember", "Salva un'informazione che l'utente ti chiede di ricordare.",
             P("note", "STRING", "la cosa da ricordare, scritta in terza persona"), required = listOf("note")))
         put(fn("forget", "Dimentica le note che contengono queste parole.",
@@ -143,6 +170,33 @@ class ToolExecutor(private val app: VegaApp) {
         "system_action" -> control()?.let { c ->
             if (c.systemAction(args.getString("action"))) withScreen(ok("Fatto."), 900) else fail("Azione non riuscita.")
         } ?: noControl()
+        "set_reminder" -> reminder(args)
+        "create_routine" -> createRoutine(args)
+        "list_routines" -> JSONObject().put("routines", JSONArray(app.prefs.routines.value.map {
+            JSONObject().put("id", it.id).put("time", "%02d:%02d".format(it.hour, it.minute))
+                .put("days", it.days.sorted().joinToString(",")).put("prompt", it.prompt).put("enabled", it.enabled)
+        }))
+        "delete_routine" -> {
+            val id = args.getString("id")
+            app.prefs.saveRoutines(app.prefs.routines.value.filter { it.id != id })
+            Scheduler.cancel(app, id)
+            ok("Routine eliminata.")
+        }
+        "add_message_rule" -> {
+            val current = app.prefs.messageRules.value.trim()
+            app.prefs.messageRules.set((if (current.isBlank()) "" else current + "\n") + "- " + args.getString("rule").trim())
+            app.prefs.proactive.set(true)
+            ok("Regola aggiunta e valutazione dei messaggi attiva.")
+        }
+        "update_instructions" -> {
+            val text = args.getString("text").trim()
+            val current = app.prefs.customInstructions.value.trim()
+            app.prefs.customInstructions.set(
+                if (args.optString("mode") == "replace" || current.isBlank()) text else current + "\n" + text,
+            )
+            ok("Istruzioni aggiornate.")
+        }
+        "create_document" -> createDocument(args)
         "remember" -> {
             app.prefs.addNote(args.getString("note"))
             ok("Salvato.")
@@ -162,7 +216,13 @@ class ToolExecutor(private val app: VegaApp) {
         list.forEach { m ->
             array.put(
                 JSONObject().put("id", m.id).put("from", m.sender).put("app", m.app).put("text", m.text)
-                    .put("minutes_ago", (now - m.time) / 60_000).put("can_reply", m.replyAction != null),
+                    .put("minutes_ago", (now - m.time) / 60_000).put("can_reply", m.replyAction != null)
+                    .apply {
+                        app.messages.triageOf(m.id)?.let { t ->
+                            put("importance", t.importance)
+                            if (t.summary.isNotBlank()) put("summary", t.summary)
+                        }
+                    },
             )
         }
         return JSONObject().put("count", list.size).put("messages", array)
@@ -424,6 +484,52 @@ class ToolExecutor(private val app: VegaApp) {
         val intent = pm.getLaunchIntentForPackage(best.first.activityInfo.packageName) ?: return fail("Non riesco ad aprire $name.")
         start(intent)
         return withScreen(ok("Aperta ${best.first.loadLabel(pm)}."), 2000)
+    }
+
+    // ---------- Promemoria, routine, documenti ----------
+
+    private fun reminder(args: JSONObject): JSONObject {
+        val text = args.getString("text")
+        val at = when {
+            args.has("in_minutes") -> LocalDateTime.now().plusMinutes(args.getInt("in_minutes").toLong())
+            args.has("at") -> args.getString("at").let { LocalDateTime.parse(if (it.length == 10) it + "T09:00" else it.take(16)) }
+            else -> return fail("Manca l'orario del promemoria.")
+        }
+        Scheduler.reminder(app, at, text)
+        return ok("Promemoria impostato per " + DateTimeFormatter.ofPattern("EEEE d MMMM 'alle' HH:mm", Locale.ITALIAN).format(at) + ".")
+    }
+
+    private fun createRoutine(args: JSONObject): JSONObject {
+        val (h, m) = args.getString("time").split(":").map { it.trim().toInt() }.let { it[0] to it.getOrElse(1) { 0 } }
+        val days = args.optString("days").split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..7 }.toSet()
+        val routine = Routine(hour = h, minute = m, days = days, prompt = args.getString("prompt"), speak = args.optBoolean("speak", true))
+        app.prefs.saveRoutines(app.prefs.routines.value + routine)
+        Scheduler.schedule(app, routine)
+        return ok("Routine creata (id ${routine.id}).")
+    }
+
+    private suspend fun createDocument(args: JSONObject): JSONObject {
+        val title = args.getString("title")
+        val presentation = args.optString("kind") == "presentation"
+        app.assistant.sayAsync(if (presentation) "Ci lavoro, mi serve un minuto." else "Lo preparo, dammi un attimo.")
+        val instructions = buildString {
+            appendLine("Scrivi in italiano ${if (presentation) "una presentazione" else "un documento"} dal titolo \"$title\".")
+            appendLine("Richiesta dell'utente: ${args.getString("request")}")
+            appendLine("Fai una ricerca accurata, usa fatti verificati e concreti (date, nomi, numeri).")
+            if (presentation) {
+                appendLine("Formato: Markdown. Separa ogni slide con una riga che contiene solo ---. Ogni slide inizia con '# Titolo' seguito da 3-5 punti elenco brevi ('- ').")
+                appendLine("La prima slide è la copertina (titolo + sottotitolo). Fai 8-12 slide. L'ultima slide è una conclusione.")
+            } else {
+                appendLine("Formato: Markdown con titoli '## ', paragrafi e punti elenco dove servono. Niente introduzioni del tipo 'Ecco il documento'.")
+            }
+            appendLine("Rispondi SOLO con il contenuto Markdown.")
+        }
+        val markdown = app.chat.writeLong(instructions).removePrefix("```markdown").removePrefix("```").removeSuffix("```").trim()
+        if (markdown.isBlank()) return fail("Non sono riuscita a scrivere il contenuto.")
+        val html = if (presentation) Documents.presentationHtml(title, markdown) else Documents.documentHtml(title, markdown)
+        val uri = Documents.save(app, title, html)
+        Documents.open(app, uri)
+        return ok("Creato e aperto. È salvato in Download/Vega/$title.html")
     }
 
     // ---------- Utilità ----------

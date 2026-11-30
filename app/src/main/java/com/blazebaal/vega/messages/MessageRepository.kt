@@ -39,11 +39,29 @@ class MessageRepository {
             if (duplicate) return
             ChatMessage(nextId.getAndIncrement(), app, pkg, sender, text, time, reply).also {
                 items.addLast(it)
-                while (items.size > MAX_ITEMS) readIds.remove(items.removeFirst().id)
+                while (items.size > MAX_ITEMS) {
+                    val removed = items.removeFirst()
+                    readIds.remove(removed.id)
+                    triage.remove(removed.id)
+                }
             }
         }
         _incoming.tryEmit(message)
     }
+
+    private val triage = HashMap<Int, com.blazebaal.vega.proactive.Triage>()
+
+    @Synchronized
+    fun setTriage(id: Int, t: com.blazebaal.vega.proactive.Triage) {
+        triage[id] = t
+    }
+
+    @Synchronized
+    fun triageOf(id: Int): com.blazebaal.vega.proactive.Triage? = triage[id]
+
+    @Synchronized
+    fun recentFrom(pkg: String, sender: String, limit: Int): List<ChatMessage> =
+        items.filter { it.pkg == pkg && it.sender == sender }.takeLast(limit)
 
     @Synchronized
     fun unread(): List<ChatMessage> = items.filter { it.id !in readIds }
