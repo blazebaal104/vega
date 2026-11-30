@@ -111,6 +111,32 @@ class Assistant(
         if (isBusy) interrupt() else launchSession { converse(first = null, preRoll = false) }
     }
 
+    @Volatile
+    private var pttPressedAt = 0L
+
+    private val _pushToTalk = MutableStateFlow(false)
+    /** true mentre tieni premuto per parlare. */
+    val pushToTalk: StateFlow<Boolean> = _pushToTalk
+
+    /** Hai appena premuto l'orb o il microfono: inizia subito ad ascoltare. */
+    fun pushToTalkStart() {
+        if (isBusy) interrupt()
+        pttPressedAt = System.currentTimeMillis()
+        _pushToTalk.value = true
+        haptic()
+        launchSession { converse(first = null, preRoll = false, manual = true) }
+    }
+
+    /**
+     * Hai rilasciato: se lo stavi tenendo premuto la domanda parte adesso;
+     * se era un tocco veloce Vega continua ad ascoltare e capisce da sola quando hai finito.
+     */
+    fun pushToTalkEnd() {
+        val held = System.currentTimeMillis() - pttPressedAt > 350
+        _pushToTalk.value = false
+        if (held) voice.finishManual() else voice.switchToAuto()
+    }
+
     fun startVoiceSession() {
         if (!isBusy) launchSession { converse(first = null, preRoll = false) }
     }
@@ -235,13 +261,21 @@ class Assistant(
         newJob.start()
     }
 
-    private suspend fun converse(first: String?, preRoll: Boolean, voiceFollowUp: Boolean = true, context: String? = null) {
+    private suspend fun converse(
+        first: String?,
+        preRoll: Boolean,
+        voiceFollowUp: Boolean = true,
+        context: String? = null,
+        manual: Boolean = false,
+    ) {
         var input = first
         var usePreRoll = preRoll
         var extra = context
+        var manualNow = manual
         for (round in 0 until MAX_FOLLOW_UPS) {
-            val text = input ?: listen(usePreRoll) ?: return
+            val text = input ?: listen(usePreRoll, manualNow) ?: return
             usePreRoll = false
+            manualNow = false
             val answer = respond(text, extra)
             input = null
             extra = null
@@ -250,7 +284,7 @@ class Assistant(
     }
 
     /** Registra una frase e la trascrive. null se non hai detto niente. */
-    private suspend fun listen(preRoll: Boolean): String? {
+    private suspend fun listen(preRoll: Boolean, manual: Boolean = false): String? {
         _phase.value = Phase.LISTENING
         val key = app.prefs.effectiveKey()
         val live = if (app.prefs.liveTranscription.value && key.isNotBlank() && System.currentTimeMillis() > liveDisabledUntil) {
@@ -261,6 +295,7 @@ class Assistant(
                 preRollMs = if (preRoll) 1_600 else 0,
                 endPauseMs = app.prefs.endPause.value.toInt(),
                 onAudio = live?.let { l -> { frame: ShortArray, n: Int -> l.send(frame, n) } },
+                manual = manual,
             )
         } catch (e: CancellationException) {
             live?.cancel()

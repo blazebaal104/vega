@@ -113,7 +113,10 @@ class VoiceEngine(
         val noSpeechMs: Int,
         val endPauseMs: Int,
         val onAudio: ((ShortArray, Int) -> Unit)?,
+        /** Tieni premuto per parlare: finisce solo quando rilasci (niente rilevamento automatico). */
+        @Volatile var manual: Boolean,
     ) {
+        @Volatile var stopRequested = false
         val result = CompletableDeferred<Utterance?>()
         var data = ShortArray(RATE * 8)
         var size = 0
@@ -150,13 +153,18 @@ class VoiceEngine(
         maxMs: Int = 25_000,
         noSpeechMs: Int = 7_000,
         onAudio: ((ShortArray, Int) -> Unit)? = null,
+        manual: Boolean = false,
     ): Utterance? {
         if (!Access.microphone(context)) return null
         liveCaption = null
-        val req = Request(preRollMs, maxMs, noSpeechMs, endPauseMs, onAudio)
+        val req = Request(preRollMs, if (manual) 60_000 else maxMs, noSpeechMs, endPauseMs, onAudio, manual)
         synchronized(lock) {
             request?.result?.complete(null)
             request = req
+            if (manual && pendingAction != 0 && System.currentTimeMillis() - pendingAt < 1_500) {
+                if (pendingAction == 1) req.stopRequested = true else req.manual = false
+            }
+            pendingAction = 0
         }
         ensureThread()
         return try {
@@ -166,6 +174,32 @@ class VoiceEngine(
             req.result.complete(null)
             liveCaption = null
             _caption.value = ""
+        }
+    }
+
+    // Se rilasci prima che la registrazione sia davvero partita, l'azione viene applicata appena parte.
+    @Volatile private var pendingAction = 0
+    @Volatile private var pendingAt = 0L
+
+    /** Hai rilasciato il pulsante: la frase finisce qui. */
+    fun finishManual() {
+        synchronized(lock) {
+            val req = request
+            if (req != null && req.manual) req.stopRequested = true else {
+                pendingAction = 1
+                pendingAt = System.currentTimeMillis()
+            }
+        }
+    }
+
+    /** Tocco breve invece di tenere premuto: da qui in poi capisce da solo quando hai finito. */
+    fun switchToAuto() {
+        synchronized(lock) {
+            val req = request
+            if (req != null && req.manual) req.manual = false else {
+                pendingAction = 2
+                pendingAt = System.currentTimeMillis()
+            }
         }
     }
 
@@ -251,7 +285,7 @@ class VoiceEngine(
                     }
 
                     val req = synchronized(lock) { request }
-                    if (outputActive()) {
+                    if (outputActive() && req?.manual != true) {
                         // Vega sta parlando: ignora quello che sente, altrimenti si ascolterebbe da sola.
                         runCatching { wakeRec?.reset() }
                         runCatching { grammarRec?.reset() }
@@ -261,6 +295,7 @@ class VoiceEngine(
                         handleRecording(req, frame, n, rms, capRec)
                     } else {
                         updateNoise(rms)
+                        trackEnergy(rms)
                         if (wakeActive() && model != null) {
                             if (wakeRec == null) wakeRec = runCatching { Recognizer(model, RATE.toFloat()) }.getOrNull()
                             if (grammarRec == null && !grammarTried) {
@@ -346,14 +381,63 @@ class VoiceEngine(
         val confidence = if (count > 0) sum / count else 0.0
         // "vega" da sola è più facile da confondere: serve più sicurezza.
         val needed = if (count == 1) maxOf(wakeSensitivity().toDouble(), 0.88) else wakeSensitivity().toDouble()
-        if (confidence >= needed) fireWake()
+        if (confidence >= needed) {
+            grammarHitAt = System.currentTimeMillis()
+            decideWake()
+        }
     }
+
+    // Due "orecchie" indipendenti: il riconoscitore libero e quello mirato devono essere d'accordo.
+    private var freeHitAt = 0L
+    private var strongFreeHitAt = 0L
+    private var grammarHitAt = 0L
+    private val keywordPattern = Regex("""\b(vega|vegas|wega|bega)\b""")
 
     private fun detectWake(r: Recognizer, frame: ShortArray, n: Int) {
         val isFinal = r.acceptWaveForm(frame, n)
         val text = if (isFinal) field(r.result, "text") else field(r.partialResult, "partial")
-        if (text.isNotEmpty() && WakeWord.detect(text, wakePhrase(), wakeAliases())) {
+        if (text.isEmpty()) return
+        val norm = WakeWord.normalize(text)
+        val keyword = WakeWord.normalize(wakePhrase()).split(" ").lastOrNull().orEmpty()
+        val now = System.currentTimeMillis()
+        if (keywordPattern.containsMatchIn(norm) || (keyword.isNotEmpty() && norm.split(" ").contains(keyword))) freeHitAt = now
+        if (WakeWord.detect(text, wakePhrase(), wakeAliases())) {
+            freeHitAt = now
+            strongFreeHitAt = now
             r.reset()
+        }
+        if (freeHitAt == now) decideWake()
+        if (isFinal) r.reset()
+    }
+
+    /** Energia della voce negli ultimi 1,5 secondi: una frase detta vicino al telefono, non un rumore lontano. */
+    private val recentRms = DoubleArray(30)
+    private var recentIndex = 0
+
+    private fun trackEnergy(rms: Double) {
+        recentRms[recentIndex] = rms
+        recentIndex = (recentIndex + 1) % recentRms.size
+    }
+
+    private fun decideWake() {
+        val now = System.currentTimeMillis()
+        val loudEnough = (recentRms.maxOrNull() ?: 0.0) > max(noiseFloor * 2.5, 300.0)
+        if (!loudEnough) return
+        val relaxed = wakeSensitivity() <= 0.56f
+        val agree = grammarRec != null &&
+            now - grammarHitAt < 2_500 && now - freeHitAt < 2_500
+        val fire = when {
+            agree -> true
+            // Senza riconoscitore mirato (parola non nel vocabolario) basta la frase esatta all'inizio.
+            grammarRec == null && now - strongFreeHitAt < 300 -> true
+            // Sensibilità alta: basta uno dei due, purché sicuro.
+            relaxed && (now - strongFreeHitAt < 300 || now - grammarHitAt < 300) -> true
+            else -> false
+        }
+        if (fire) {
+            grammarHitAt = 0
+            freeHitAt = 0
+            strongFreeHitAt = 0
             fireWake()
         }
     }
@@ -406,12 +490,20 @@ class VoiceEngine(
             req.loudFrames++
             req.silenceMs = 0
             req.localEndpoint = false
-            if (req.loudFrames >= 2 || heardWords) req.started = true
+            // Inizio voce: almeno 200 ms di suono sopra la soglia (un rumore secco non basta).
+            if (req.loudFrames >= 4 || (heardWords && req.loudFrames >= 2)) req.started = true
         } else {
             req.loudFrames = 0
             if (req.started) req.silenceMs += n * 1000 / RATE else updateNoise(rms)
         }
 
+        if (req.manual) {
+            if (req.stopRequested || req.elapsedMs >= req.maxMs) {
+                val text = (req.finalText.toString() + field(cap?.finalResult, "text")).trim()
+                complete(req, if (req.size > RATE / 3) Utterance(req.data.copyOf(req.size), text) else null)
+            }
+            return
+        }
         val finished = when {
             req.started && req.silenceMs >= req.endPauseMs -> true
             req.started && req.localEndpoint && req.silenceMs >= 450 -> true

@@ -127,7 +127,7 @@ class Speaker(context: Context, private val prefs: Prefs, private val api: Gemin
             if (!spoken && !stopRequested) speakSystem(clean)
         } finally {
             speakingNow = false
-            lastSpokeAt = System.currentTimeMillis()
+            if (!stopRequested) lastSpokeAt = System.currentTimeMillis()
             _level.value = 0f
             audio.abandonAudioFocusRequest(focusRequest)
         }
@@ -135,6 +135,8 @@ class Speaker(context: Context, private val prefs: Prefs, private val api: Gemin
 
     fun stop() {
         stopRequested = true
+        speakingNow = false
+        lastSpokeAt = 0L
         activeTrack?.let { runCatching { it.pause(); it.flush() } }
         tts.stop()
         pending.values.forEach { it.complete(Unit) }

@@ -159,9 +159,7 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
                     level = level,
                     modifier = Modifier
                         .size(orbSize)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            assistant.toggleVoice()
-                        },
+                        .pressToTalk(onPress = { assistant.pushToTalkStart() }, onRelease = { assistant.pushToTalkEnd() }),
                 )
                 if (empty) {
                     EmptyState(wakeOn) { assistant.submitText(it) }
@@ -235,7 +233,64 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
                     }
                 }
                 Spacer(Modifier.width(12.dp))
-                MicButton(busy = phase != Phase.IDLE, listening = phase == Phase.LISTENING) { assistant.toggleVoice() }
+                MicButton(
+                    busy = phase != Phase.IDLE,
+                    listening = phase == Phase.LISTENING,
+                    onStop = { assistant.interrupt() },
+                    onPress = { assistant.pushToTalkStart() },
+                    onRelease = { assistant.pushToTalkEnd() },
+                )
+            }
+        }
+
+        // ---------- Schermata d'ascolto: velo blu, onde, quello che stai dicendo ----------
+        val pushToTalk by assistant.pushToTalk.collectAsState()
+        AnimatedVisibility(
+            visible = phase == Phase.LISTENING || phase == Phase.TRANSCRIBING,
+            enter = fadeIn(tween(260)),
+            exit = fadeOut(tween(320)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xE6040A24), Color(0xD9081A4A), Color(0xF0050B22)),
+                        ),
+                    )
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        assistant.interrupt()
+                    },
+            ) {
+                ListeningWaves(micLevel, Modifier.fillMaxSize(), center = androidx.compose.ui.geometry.Offset(0.5f, 0.5f))
+                Text(
+                    caption.ifBlank { if (phase == Phase.TRANSCRIBING) "Un attimo…" else "Ti ascolto…" },
+                    style = VegaType.Caption.copy(fontSize = 28.sp, lineHeight = 36.sp, color = Color.White),
+                    textAlign = TextAlign.Center,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .systemBarsPadding()
+                        .padding(top = 64.dp, start = 28.dp, end = 28.dp),
+                )
+                Orb(
+                    phase = phase,
+                    level = micLevel,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(220.dp)
+                        .pressToTalk(onPress = { assistant.pushToTalkStart() }, onRelease = { assistant.pushToTalkEnd() }),
+                )
+                Text(
+                    if (pushToTalk) "Rilascia per inviare" else "Tieni premuto l'orb per parlare · tocca fuori per fermare",
+                    style = VegaType.BodyDim.copy(color = VegaColors.TextDim),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .systemBarsPadding()
+                        .padding(bottom = 96.dp, start = 24.dp, end = 24.dp),
+                )
             }
         }
     }
@@ -366,7 +421,9 @@ private fun ThinkingDots(tier: Tier?) {
 }
 
 @Composable
-private fun MicButton(busy: Boolean, listening: Boolean, onClick: () -> Unit) {
+private fun MicButton(busy: Boolean, listening: Boolean, onStop: () -> Unit, onPress: () -> Unit, onRelease: () -> Unit) {
+    // Mentre pensa o parla il pulsante ferma tutto; altrimenti: tieni premuto per parlare (o tocca per l'ascolto automatico).
+    val stopMode = busy && !listening
     Box(
         Modifier
             .size(56.dp)
@@ -376,12 +433,12 @@ private fun MicButton(busy: Boolean, listening: Boolean, onClick: () -> Unit) {
                 else Brush.linearGradient(listOf(VegaColors.Cyan, VegaColors.Violet)),
             )
             .border(1.dp, if (busy) VegaColors.Cyan.copy(alpha = if (listening) 0.9f else 0.4f) else Color.Transparent, CircleShape)
-            .clickable(onClick = onClick),
+            .then(if (stopMode) Modifier.clickable(onClick = onStop) else Modifier.pressToTalk(onPress, onRelease)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            if (busy) VegaIcons.Stop else VegaIcons.Mic,
-            contentDescription = if (busy) "Ferma" else "Parla",
+            if (stopMode) VegaIcons.Stop else VegaIcons.Mic,
+            contentDescription = if (stopMode) "Ferma" else "Tieni premuto per parlare",
             tint = if (busy) VegaColors.Cyan else Color.Black,
             modifier = Modifier.size(24.dp),
         )

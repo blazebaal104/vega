@@ -87,20 +87,33 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
 
     // Comparsa: l'onda sale dal basso.
     val appear = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, tween(520, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
 
-    val scrim by animateFloatAsState(if (answerMode) 0.9f else 0f, tween(400), label = "scrim")
-    val orbSize by animateDpAsState(if (answerMode) 96.dp else 128.dp, tween(400), label = "orb")
+    val scrim by animateFloatAsState(if (answerMode) 0.55f else 0f, tween(400), label = "scrim")
+    val orbSize by animateDpAsState(if (answerMode) 100.dp else 172.dp, tween(400), label = "orb")
+    val pushToTalk by app.assistant.pushToTalk.collectAsState()
 
     Box(
         Modifier
             .fillMaxSize()
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
     ) {
-        // Velo scuro per la risposta
-        Box(Modifier.fillMaxSize().background(Color(0xFF05060A).copy(alpha = scrim)))
+        // Onda blu che sale dal basso e copre tutto lo schermo
+        BlueCurtain(progress = appear.value, modifier = Modifier.fillMaxSize())
 
-        // Onda luminosa dal basso
+        // Velo più scuro per leggere la risposta
+        Box(Modifier.fillMaxSize().background(Color(0xFF02040C).copy(alpha = scrim)))
+
+        // Onde e particelle mentre parli
+        if (listening) {
+            ListeningWaves(
+                level = micLevel,
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = appear.value },
+                center = androidx.compose.ui.geometry.Offset(0.5f, 0.78f),
+            )
+        }
+
+        // Bagliore dal bordo inferiore
         GlowWave(phase = phase, level = level, progress = appear.value, modifier = Modifier.fillMaxSize())
 
         // Risposta a tutto schermo
@@ -144,7 +157,7 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
                 label = "live",
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(start = 28.dp, end = 28.dp, bottom = bottomInset + 150.dp + 24.dp)
+                    .padding(start = 28.dp, end = 28.dp, bottom = bottomInset + 210.dp + 24.dp)
                     .graphicsLayer { alpha = appear.value },
             ) { text ->
                 Text(
@@ -176,14 +189,18 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
                 level = level,
                 modifier = Modifier
                     .size(orbSize)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                        if (phase == Phase.IDLE) app.assistant.startVoiceSession() else app.assistant.interrupt()
-                    },
+                    .pressToTalk(onPress = { app.assistant.pushToTalkStart() }, onRelease = { app.assistant.pushToTalkEnd() }),
                 compact = true,
             )
+            if (listening) {
+                Text(
+                    if (pushToTalk) "Rilascia per inviare" else "Tieni premuto l'orb per parlare",
+                    style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.TextDim),
+                )
+            }
             if (answerMode) {
                 Text(
-                    if (phase == Phase.IDLE) "Tocca l'orb per continuare · indietro per chiudere" else "Indietro per chiudere",
+                    if (phase == Phase.IDLE) "Tieni premuto l'orb per continuare · indietro per chiudere" else "Indietro per chiudere",
                     style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Muted),
                 )
             }
@@ -258,5 +275,55 @@ private fun GlowWave(phase: Phase, level: Float, progress: Float, modifier: Modi
             topLeft = Offset(0f, h - 3.dp.toPx()),
             size = androidx.compose.ui.geometry.Size(w, 3.dp.toPx()),
         )
+    }
+}
+
+/** Velo blu che sale dal basso verso l'alto con un bordo a onda, poi resta come filtro su tutto lo schermo. */
+@Composable
+private fun BlueCurtain(progress: Float, modifier: Modifier) {
+    val t = rememberInfiniteTransition(label = "curtain")
+    val time by t.animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(3_000, easing = LinearEasing)), label = "time")
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        if (progress < 0.01f || w <= 0f || h <= 0f) return@Canvas
+        // Il bordo superiore sale fino a coprire tutto (un po' oltre, così sparisce l'onda in cima).
+        val top = h * (1.08f - 1.16f * progress)
+        val amp = h * 0.025f * (1f - progress * 0.7f)
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, h)
+            lineTo(0f, top)
+            var x = 0f
+            while (x <= w) {
+                lineTo(x, top + amp * sin(2f * PI.toFloat() * 1.6f * x / w + time))
+                x += 8f
+            }
+            lineTo(w, h)
+            close()
+        }
+        drawPath(
+            path,
+            Brush.verticalGradient(
+                listOf(Color(0xCC0A1E5C), Color(0xD9071443), Color(0xEB040B26)),
+                startY = top.coerceAtLeast(0f),
+                endY = h,
+            ),
+        )
+        // Linea luminosa sul bordo mentre sale
+        if (progress < 0.98f) {
+            val edge = androidx.compose.ui.graphics.Path().apply {
+                var x = 0f
+                moveTo(0f, top + amp * sin(time))
+                while (x <= w) {
+                    lineTo(x, top + amp * sin(2f * PI.toFloat() * 1.6f * x / w + time))
+                    x += 8f
+                }
+            }
+            drawPath(
+                edge,
+                Brush.horizontalGradient(listOf(VegaColors.Blue.copy(alpha = 0.2f), VegaColors.Cyan, VegaColors.Blue.copy(alpha = 0.2f))),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()),
+            )
+        }
     }
 }
