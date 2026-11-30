@@ -333,6 +333,7 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
     val aliases by app.prefs.wakeAliases.state.collectAsState()
     val overlay by app.prefs.overlay.state.collectAsState()
     val haptics by app.prefs.haptics.state.collectAsState()
+    val live by app.prefs.liveTranscription.state.collectAsState()
     val pause by app.prefs.endPause.state.collectAsState()
     val modelState by app.voskModels.state.collectAsState()
     val overlayAllowed = remember(tick) { Access.overlay(ctx) }
@@ -425,12 +426,18 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
             }
         }
         RowDivider()
-        ToggleRow("Orb sopra le altre app", "Quando parli con Vega fuori dall'app compare in basso sullo schermo.", overlay && overlayAllowed) { on ->
+        ToggleRow("Orb sopra le altre app", "Quando parli con Vega fuori dall'app compare a schermo intero, come Gemini. Indietro per chiudere.", overlay && overlayAllowed) { on ->
             if (on && !overlayAllowed) {
                 ctx.openSettings(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
             }
             app.prefs.overlay.set(on)
         }
+        RowDivider()
+        ToggleRow(
+            "Trascrizione in tempo reale",
+            "Usa il modello di Google dedicato al riconoscimento vocale: capisce meglio e mostra le parole mentre parli.",
+            live,
+        ) { app.prefs.liveTranscription.set(it) }
         RowDivider()
         ToggleRow("Vibrazione", "Un piccolo tocco quando Vega ti sente.", haptics) { app.prefs.haptics.set(it) }
         RowDivider()

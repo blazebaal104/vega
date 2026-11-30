@@ -82,6 +82,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Riconoscimento vocale offline per "Ehi Vega" (nessun bip, gira sul telefono)
     implementation("net.java.dev.jna:jna:5.13.0@aar")

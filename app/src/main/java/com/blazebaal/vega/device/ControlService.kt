@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 /**
  * Il "controllo completo" del telefono: legge il testo sullo schermo di qualsiasi app,
@@ -34,9 +35,27 @@ class ControlService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /**
+     * Finestra dell'app in primo piano, ignorando quelle di Vega (l'orb in sovrimpressione
+     * non deve "coprire" l'app che Vega sta leggendo o usando).
+     */
+    private fun appRoot(): AccessibilityNodeInfo? {
+        val own = packageName
+        runCatching {
+            windows
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedByDescending { it.layer }
+                .forEach { w ->
+                    val r = w.root
+                    if (r != null && r.packageName?.toString() != own) return r
+                }
+        }
+        return rootInActiveWindow
+    }
+
     /** Testo visibile, una riga per elemento. "[tap]" = si può toccare, "[campo]" = si può scrivere. */
     fun screenText(maxChars: Int = 6000): String {
-        val root = rootInActiveWindow ?: return "(non riesco a leggere lo schermo)"
+        val root = appRoot() ?: return "(non riesco a leggere lo schermo)"
         val sb = StringBuilder("App in primo piano: ${root.packageName}\n")
         collect(root, sb, 0)
         return if (sb.length > maxChars) sb.substring(0, maxChars) + "\n…(continua, usa scroll)" else sb.toString()
@@ -64,11 +83,11 @@ class ControlService : AccessibilityService() {
     }
 
     /** App in primo piano in questo momento. */
-    fun currentPackage(): String? = rootInActiveWindow?.packageName?.toString()
+    fun currentPackage(): String? = appRoot()?.packageName?.toString()
 
     /** "Impronta" dello schermo: cambia quando cambia il contenuto. */
     private fun signature(): String {
-        val root = rootInActiveWindow ?: return ""
+        val root = appRoot() ?: return ""
         val sb = StringBuilder(root.packageName ?: "")
         var count = 0
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
@@ -105,7 +124,7 @@ class ControlService : AccessibilityService() {
 
     /** Tocca il primo elemento cliccabile il cui testo corrisponde. Restituisce il testo toccato. */
     fun tapFirstMatching(pattern: Regex): String? {
-        val root = rootInActiveWindow ?: return null
+        val root = appRoot() ?: return null
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.addLast(root)
         var visited = 0
@@ -130,7 +149,7 @@ class ControlService : AccessibilityService() {
 
     /** Tocca un elemento per id (es. il tasto invia di WhatsApp) o per descrizione. */
     fun tapByIdOrDescription(viewIds: List<String>, descriptions: List<String>): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = appRoot() ?: return false
         for (id in viewIds) {
             root.findAccessibilityNodeInfosByViewId(id).firstOrNull { it.isVisibleToUser }?.let { node ->
                 if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
@@ -144,7 +163,7 @@ class ControlService : AccessibilityService() {
     }
 
     fun tapText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = appRoot() ?: return false
         val node = root.findAccessibilityNodeInfosByText(text)
             .filter { it.isVisibleToUser }
             .minByOrNull { (it.text ?: it.contentDescription)?.length ?: Int.MAX_VALUE }
@@ -170,7 +189,7 @@ class ControlService : AccessibilityService() {
     }
 
     fun scroll(down: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = appRoot() ?: return false
         findScrollable(root)?.let { node ->
             val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             if (node.performAction(action)) return true
@@ -206,7 +225,7 @@ class ControlService : AccessibilityService() {
     }
 
     fun typeText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = appRoot() ?: return false
         val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root) ?: return false
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)

@@ -56,6 +56,16 @@ class VoiceEngine(
     @Volatile
     private var wakeEnabled = false
 
+    /** Testo dalla trascrizione in tempo reale: se c'è, sostituisce i sottotitoli offline. */
+    @Volatile
+    private var liveCaption: String? = null
+
+    fun setLiveCaption(text: String) {
+        if (text.isBlank()) return
+        liveCaption = text
+        _caption.value = text
+    }
+
     private val lock = Any()
     private var thread: Thread? = null
     private var request: Request? = null
@@ -68,7 +78,13 @@ class VoiceEngine(
     private var noiseFloor = 150.0
     private var lastWakeAt = 0L
 
-    private class Request(val preRollMs: Int, val maxMs: Int, val noSpeechMs: Int, val endPauseMs: Int) {
+    private class Request(
+        val preRollMs: Int,
+        val maxMs: Int,
+        val noSpeechMs: Int,
+        val endPauseMs: Int,
+        val onAudio: ((ShortArray, Int) -> Unit)?,
+    ) {
         val result = CompletableDeferred<Utterance?>()
         var data = ShortArray(RATE * 8)
         var size = 0
@@ -99,9 +115,16 @@ class VoiceEngine(
      * @param preRollMs quanta audio "precedente" includere (dopo "Ehi Vega").
      * @return null se non hai detto niente o se è stata annullata.
      */
-    suspend fun record(preRollMs: Int, endPauseMs: Int, maxMs: Int = 25_000, noSpeechMs: Int = 7_000): Utterance? {
+    suspend fun record(
+        preRollMs: Int,
+        endPauseMs: Int,
+        maxMs: Int = 25_000,
+        noSpeechMs: Int = 7_000,
+        onAudio: ((ShortArray, Int) -> Unit)? = null,
+    ): Utterance? {
         if (!Access.microphone(context)) return null
-        val req = Request(preRollMs, maxMs, noSpeechMs, endPauseMs)
+        liveCaption = null
+        val req = Request(preRollMs, maxMs, noSpeechMs, endPauseMs, onAudio)
         synchronized(lock) {
             request?.result?.complete(null)
             request = req
@@ -112,6 +135,7 @@ class VoiceEngine(
         } finally {
             synchronized(lock) { if (request === req) request = null }
             req.result.complete(null)
+            liveCaption = null
             _caption.value = ""
         }
     }
@@ -242,9 +266,11 @@ class VoiceEngine(
             if (req.preRollMs > 0) {
                 val pre = ringTail(RATE * req.preRollMs / 1000)
                 req.append(pre, pre.size)
+                runCatching { req.onAudio?.invoke(pre, pre.size) }
             }
         }
         req.append(frame, n)
+        runCatching { req.onAudio?.invoke(frame, n) }
         req.elapsedMs += n * 1000 / RATE
 
         var heardWords = false
@@ -255,12 +281,12 @@ class VoiceEngine(
                     req.finalText.append(t).append(' ')
                     req.localEndpoint = true
                 }
-                _caption.value = req.finalText.toString().trim()
+                _caption.value = liveCaption ?: req.finalText.toString().trim()
             } else {
                 val partial = field(cap.partialResult, "partial")
                 if (partial.length > req.lastPartialLength) heardWords = true
                 req.lastPartialLength = partial.length
-                _caption.value = (req.finalText.toString() + partial).trim()
+                _caption.value = liveCaption ?: (req.finalText.toString() + partial).trim()
             }
         }
 

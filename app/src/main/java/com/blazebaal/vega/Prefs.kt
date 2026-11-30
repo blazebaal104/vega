@@ -103,6 +103,8 @@ class Prefs(context: Context) {
     val overlay = Bool("overlay", true)
     val haptics = Bool("haptics", true)
     val endPause = Num("end_pause_ms", 900f)
+    /** Trascrizione in tempo reale con il modello dedicato di Google. */
+    val liveTranscription = Bool("live_transcription", true)
 
     // Messaggi
     /** Valuta ogni messaggio in arrivo con le regole dell'utente e avvisa per quelli importanti. */

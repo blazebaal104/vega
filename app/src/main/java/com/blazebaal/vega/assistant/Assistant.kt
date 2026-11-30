@@ -6,6 +6,7 @@ import com.blazebaal.vega.Access
 import com.blazebaal.vega.VegaApp
 import com.blazebaal.vega.ai.ChatEngine
 import com.blazebaal.vega.ai.GeminiApi
+import com.blazebaal.vega.ai.LiveTranscriber
 import com.blazebaal.vega.ai.Tier
 import com.blazebaal.vega.ai.Transcriber
 import com.blazebaal.vega.device.ToolExecutor
@@ -68,6 +69,29 @@ class Assistant(
 
     @Volatile
     private var job: Job? = null
+
+    @Volatile
+    private var liveDisabledUntil = 0L
+
+    private var cachedVocabulary: List<String>? = null
+
+    /** Parole da riconoscere meglio: nomi dei contatti, app, nome dell'assistente. */
+    private fun vocabulary(): List<String> {
+        cachedVocabulary?.let { return it }
+        val words = linkedSetOf("Vega", "WhatsApp", "Instagram", "Telegram", "Spotify", "YouTube", "didUP", "Argo", "Google", "Gemini")
+        if (Access.granted(app, android.Manifest.permission.READ_CONTACTS)) {
+            runCatching {
+                app.contentResolver.query(
+                    android.provider.ContactsContract.Contacts.CONTENT_URI,
+                    arrayOf(android.provider.ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+                    null, null, android.provider.ContactsContract.Contacts.TIMES_CONTACTED + " DESC",
+                )?.use { c ->
+                    while (c.moveToNext() && words.size < 140) c.getString(0)?.trim()?.takeIf { it.length in 2..30 }?.let { words += it }
+                }
+            }
+        }
+        return words.toList().also { cachedVocabulary = it }
+    }
 
     val isBusy: Boolean get() = job?.isActive == true
 
@@ -228,12 +252,34 @@ class Assistant(
     /** Registra una frase e la trascrive. null se non hai detto niente. */
     private suspend fun listen(preRoll: Boolean): String? {
         _phase.value = Phase.LISTENING
-        val utterance = voice.record(
-            preRollMs = if (preRoll) 1_600 else 0,
-            endPauseMs = app.prefs.endPause.value.toInt(),
-        ) ?: return null
+        val key = app.prefs.effectiveKey()
+        val live = if (app.prefs.liveTranscription.value && key.isNotBlank() && System.currentTimeMillis() > liveDisabledUntil) {
+            LiveTranscriber(app, key, vocabulary()) { text -> voice.setLiveCaption(text) }.also { it.start() }
+        } else null
+        val utterance = try {
+            voice.record(
+                preRollMs = if (preRoll) 1_600 else 0,
+                endPauseMs = app.prefs.endPause.value.toInt(),
+                onAudio = live?.let { l -> { frame: ShortArray, n: Int -> l.send(frame, n) } },
+            )
+        } catch (e: CancellationException) {
+            live?.cancel()
+            throw e
+        }
+        if (utterance == null) {
+            live?.cancel()
+            return null
+        }
 
         _phase.value = Phase.TRANSCRIBING
+        if (live != null) {
+            val liveText = live.finish()
+            if (!liveText.isNullOrBlank()) {
+                return WakeWord.strip(liveText, app.prefs.wakePhrase.value).takeIf { it.isNotBlank() }
+            }
+            // Il modello live non è disponibile (o non ha sentito niente): per 10 minuti usa la trascrizione normale.
+            if (live.isFailed) liveDisabledUntil = System.currentTimeMillis() + 10 * 60_000
+        }
         val text: String? = try {
             val lastAnswer = currentConversation.value?.turns?.lastOrNull { !it.fromUser }?.text.orEmpty()
             transcriber.transcribe(utterance.pcm, VoiceEngine.RATE, hint = utterance.localText, context = lastAnswer.take(300))
