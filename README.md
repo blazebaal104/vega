@@ -1,54 +1,34 @@
 # Vega
 
-Assistente vocale per Android: "Ehi Vega", risponde come una persona (Gemini), legge e risponde ai messaggi a mani in tasca e può usare le altre app al posto tuo.
+Assistente vocale per Android: "Ehi Vega", capisce bene quello che dici (trascrizione Gemini), risponde con voci neurali, legge e risponde ai messaggi a mani in tasca e usa le altre app al posto tuo.
 
-## Come avviarla
+## Installazione
 
-1. **APK pronto**: a ogni push su `main`, GitHub Actions compila l'app e la pubblica in **Releases** come `Vega.apk`.
-   Aprila dal telefono, scarica `Vega.apk` e installala (consenti "installa app sconosciute" al browser).
-   In alternativa apri la cartella con Android Studio e premi ▶ Run.
-2. Apri Vega, tocca l'ingranaggio e **incolla la chiave Gemini** (la prendi da aistudio.google.com → Get API key).
-   Resta solo sul telefono, non sta nel codice né su GitHub.
-3. Sempre nelle impostazioni, attiva tutto il resto:
-   - **Accesso alle notifiche** → per i messaggi.
-   - **Controllo del telefono** (Accessibilità). Su Android 13+ le app installate fuori dal Play Store hanno questa voce bloccata:
-     vai in Impostazioni → App → Vega → ⋮ (in alto a destra) → **Consenti impostazioni con restrizioni**, poi riprova.
-   - **Batteria senza restrizioni**. Samsung chiude le app in background in modo aggressivo, senza questo la wake word muore dopo un po'.
-   - Scrivi il nome della tua app della scuola (es. ClasseViva).
+1. Scarica `Vega.apk` dall'ultima **Release** e installalo. Le versioni successive arrivano dall'aggiornatore dentro l'app.
+2. Apri Vega → ⚙️ → incolla la **chiave Gemini** (aistudio.google.com/apikey). Resta solo sul telefono.
+3. Sempre nelle impostazioni attiva quello che ti serve: «Ehi Vega» (scarica una volta un modello offline di ~50 MB), orb sopra le altre app, accesso ai messaggi, controllo del telefono, permessi.
+   - Su Android 13+ il «Controllo del telefono» (accessibilità) è bloccato per le app fuori dal Play Store:
+     Impostazioni → App → Vega → ⋮ → **Consenti impostazioni con restrizioni**.
+   - Samsung chiude le app in background: imposta la batteria di Vega su «Senza restrizioni».
 
-## Cosa sa fare
-
-| Dici… | Cosa succede |
-|---|---|
-| "Ehi Vega, leggimi i messaggi" | Legge mittente, app e testo |
-| "Rispondi a Marco che arrivo tra 10 minuti" | Invia dalla risposta rapida della notifica (WhatsApp, Telegram, SMS…) |
-| (arriva un messaggio con la lettura automatica attiva) "Rispondi: ok ci sto" | Risponde senza dire "Ehi Vega" |
-| "Metti un timer di 8 minuti per la pasta" / "Svegliami alle 7" | Timer e sveglie |
-| "Cosa ho venerdì?" | Legge il calendario del telefono |
-| "Cercami la ricetta della carbonara" | Apre il browser con la ricerca |
-| "Che compiti ho per domani?" | Apre l'app della scuola, la naviga leggendo lo schermo e ti riassume i compiti |
-| Qualsiasi domanda | Risposta naturale da Gemini, corta se la domanda è semplice |
-
-Se Vega ti fa una domanda resta in ascolto da sola. Tocca l'orb per farla stare zitta.
-
-## Come è fatta
+## Come funziona
 
 ```
-ai/GeminiClient.kt        chiamate a Gemini con "function calling" (più passi di fila)
-assistant/Assistant.kt    ascolta → pensa → usa strumenti → parla
-assistant/SystemPrompt.kt personalità e regole (modifica qui il carattere di Vega)
-device/ToolExecutor.kt    gli strumenti: aggiungi qui le nuove capacità
-device/ControlService.kt  accessibilità: legge lo schermo, tocca, scorre, scrive
-messages/                 legge le notifiche dei messaggi e risponde
-voice/                    riconoscimento vocale, sintesi vocale, servizio "Ehi Vega"
-ui/                       orb animato e schermata
+voice/VoiceEngine.kt    microfono continuo, wake word offline (Vosk), fine frase automatica: nessun bip di sistema
+ai/Transcriber.kt       l'audio della frase va a Gemini per una trascrizione precisa
+ai/ChatEngine.kt        conversazione + strumenti (function calling), catena di modelli con riserva su 503/429
+voice/Speaker.kt        voce Gemini TTS in streaming, riserva sulla voce del telefono
+device/ToolExecutor.kt  gli strumenti: messaggi, calendario, musica, volume, torcia, chiamate, mappe, web, app, schermo, memoria
+service/                servizio "Ehi Vega" e orb in sovrimpressione
+update/Updater.kt       aggiornamenti da GitHub Releases
+ui/                     home, cronologia, impostazioni, overlay
 ```
 
-## Limiti attuali e prossimi passi
+Ogni push su `main` compila l'APK con GitHub Actions e lo pubblica come Release `build-N`; l'app confronta N con la propria versione.
 
-- **Wake word**: ora usa il riconoscimento vocale di sistema in loop. Funziona, ma consuma batteria e su alcuni telefoni fa un "bip" a ogni giro. Il passo successivo è passare a **Porcupine** (Picovoice, parola personalizzata "Ehi Vega", gratis per uso personale) o **openWakeWord**.
-- **File delle altre app**: Android isola ogni app, quindi senza root nessuna app può leggere i file di un'altra. Vega aggira il problema leggendo lo schermo con l'accessibilità, come faresti tu.
-- **Rispondere citando un messaggio preciso** (lo swipe di WhatsApp): la risposta rapida della notifica scrive nella chat ma non cita. Per citare serve automatizzare lo swipe dentro WhatsApp con l'accessibilità: si può fare, ma va adattato all'app.
-- **App della scuola**: navigarla leggendo lo schermo funziona ma è più lenta di un'API. Se è ClasseViva esiste un'API non ufficiale che darebbe compiti e verifiche in un secondo.
-- **Microfono in tasca**: il riconoscimento usa il microfono del telefono; con le cuffie Bluetooth conviene passare al microfono delle cuffie (Bluetooth SCO).
-- **Privacy**: messaggi e testo dello schermo vengono mandati a Gemini per capirli. Con il piano gratuito Google può usare i dati per migliorare i suoi prodotti.
+## Limiti noti
+
+- Il microfono resta acceso mentre «Ehi Vega» è attivo (pallino verde di Android) e consuma un po' di batteria.
+- Le risposte ai messaggi passano dalla risposta rapida della notifica: arrivano nella chat giusta ma non citano il messaggio.
+- Con le cuffie Bluetooth il microfono usato è quello del telefono.
+- Messaggi, audio e testo dello schermo vengono inviati a Gemini; con il piano gratuito Google può usarli per migliorare i suoi prodotti.
