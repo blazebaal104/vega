@@ -184,9 +184,10 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom,
         ) {
-            Orb(
+            TalkOrb(
                 phase = phase,
                 level = level,
+                pressed = pushToTalk,
                 modifier = Modifier
                     .size(orbSize)
                     .pressToTalk(onPress = { app.assistant.pushToTalkStart() }, onRelease = { app.assistant.pushToTalkEnd() }),

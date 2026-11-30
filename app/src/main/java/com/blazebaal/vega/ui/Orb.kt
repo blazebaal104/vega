@@ -38,7 +38,20 @@ import kotlin.random.Random
  * gira veloce quando pensa e pulsa con la propria voce quando parla.
  */
 @Composable
-fun Orb(phase: Phase, level: Float, modifier: Modifier = Modifier, compact: Boolean = false) {
+fun Orb(
+    phase: Phase,
+    level: Float,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    /** 0..1: il nucleo si deforma come una goccia viva (mentre tieni premuto). */
+    morph: Float = 0f,
+    /** 0..1: visibilità della doppia elica che gira attorno all'orb. */
+    helix: Float = 0f,
+) {
+    val blobPath = remember { androidx.compose.ui.graphics.Path() }
+    val helixTime by rememberInfiniteTransition(label = "helix").animateFloat(
+        0f, (2 * PI).toFloat(), infiniteRepeatable(tween(3_200, easing = LinearEasing)), label = "helixTime",
+    )
     val transition = rememberInfiniteTransition(label = "orb")
     val slowSpin by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(16_000, easing = LinearEasing)), label = "slow")
     val fastSpin by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(1_300, easing = LinearEasing)), label = "fast")
@@ -140,14 +153,65 @@ fun Orb(phase: Phase, level: Float, modifier: Modifier = Modifier, compact: Bool
             }
         }
 
-        // Nucleo
-        drawCircle(
-            Brush.radialGradient(
-                listOf(Color.White.copy(alpha = 0.95f), primary, secondary.copy(alpha = 0.85f), Color(0xFF090A12)),
-                center = c + Offset(-r * 0.25f, -r * 0.32f), radius = r * 1.4f,
-            ),
-            radius = r, center = c,
+        // Doppia elica (DNA) che gira attorno all'orb mentre tieni premuto
+        if (helix > 0.01f) {
+            val points = if (compact) 70 else 110
+            val ringRadius = r * 1.62f
+            val twist = 7f
+            val rot = helixTime * 0.6f
+            for (i in 0 until points) {
+                val theta = (i.toFloat() / points) * 2f * PI.toFloat()
+                val phaseA = theta * twist + helixTime * 3f
+                val d = r * (0.16f + 0.12f * energy) * sin(phaseA)
+                val depth = cos(phaseA) // davanti/dietro: cambia dimensione e luminosità
+                val dir = Offset(cos(theta + rot), sin(theta + rot))
+                val a = c + dir * (ringRadius + d)
+                val b = c + dir * (ringRadius - d)
+                val colorA = lerp(primary, secondary, (i.toFloat() / points))
+                val colorB = lerp(secondary, primary, (i.toFloat() / points))
+                // Pioli tra i due filamenti
+                if (i % 4 == 0) {
+                    drawLine(
+                        Color.White.copy(alpha = 0.12f * helix),
+                        start = a, end = b, strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round,
+                    )
+                }
+                drawCircle(
+                    colorA.copy(alpha = (0.45f + 0.5f * (depth + 1f) / 2f) * helix),
+                    radius = (1.4f + 1.6f * (depth + 1f) / 2f).dp.toPx(),
+                    center = a,
+                )
+                drawCircle(
+                    colorB.copy(alpha = (0.45f + 0.5f * (1f - depth) / 2f) * helix),
+                    radius = (1.4f + 1.6f * (1f - depth) / 2f).dp.toPx(),
+                    center = b,
+                )
+            }
+        }
+
+        // Nucleo: cerchio, oppure goccia viva che cambia forma mentre tieni premuto
+        val coreBrush = Brush.radialGradient(
+            listOf(Color.White.copy(alpha = 0.95f), primary, secondary.copy(alpha = 0.85f), Color(0xFF090A12)),
+            center = c + Offset(-r * 0.25f, -r * 0.32f), radius = r * 1.4f,
         )
+        if (morph > 0.01f) {
+            blobPath.reset()
+            val steps = 96
+            val amp = r * (0.05f + 0.10f * energy) * morph
+            for (i in 0..steps) {
+                val theta = (i.toFloat() / steps) * 2f * PI.toFloat()
+                val wobble = sin(theta * 3f + helixTime * 2f) * 0.55f +
+                    sin(theta * 5f - helixTime * 3f) * 0.3f +
+                    sin(theta * 7f + helixTime * 4f) * 0.15f
+                val rr = r + amp * wobble
+                val p = Offset(c.x + rr * cos(theta), c.y + rr * sin(theta))
+                if (i == 0) blobPath.moveTo(p.x, p.y) else blobPath.lineTo(p.x, p.y)
+            }
+            blobPath.close()
+            drawPath(blobPath, coreBrush)
+        } else {
+            drawCircle(coreBrush, radius = r, center = c)
+        }
         rotate(spin * 1.5f, c) {
             drawCircle(
                 Brush.sweepGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.28f), Color.Transparent), c),

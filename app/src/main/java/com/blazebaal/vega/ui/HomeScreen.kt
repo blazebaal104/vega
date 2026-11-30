@@ -90,6 +90,7 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
     val update by app.updater.state.collectAsState()
     val key by app.prefs.geminiKey.state.collectAsState()
     val tier by assistant.currentTier.collectAsState()
+    val pushToTalk by assistant.pushToTalk.collectAsState()
     val scope = rememberCoroutineScope()
 
     val turns = conversation?.turns.orEmpty()
@@ -154,9 +155,10 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
             val orbSize by animateDpAsState(if (empty) 290.dp else 128.dp, tween(650), label = "orbSize")
             Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (empty) Spacer(Modifier.weight(0.6f))
-                Orb(
+                TalkOrb(
                     phase = phase,
                     level = level,
+                    pressed = pushToTalk,
                     modifier = Modifier
                         .size(orbSize)
                         .pressToTalk(onPress = { assistant.pushToTalkStart() }, onRelease = { assistant.pushToTalkEnd() }),
@@ -244,7 +246,6 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
         }
 
         // ---------- Schermata d'ascolto: velo blu, onde, quello che stai dicendo ----------
-        val pushToTalk by assistant.pushToTalk.collectAsState()
         AnimatedVisibility(
             visible = phase == Phase.LISTENING || phase == Phase.TRANSCRIBING,
             enter = fadeIn(tween(260)),
@@ -274,9 +275,10 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
                         .systemBarsPadding()
                         .padding(top = 64.dp, start = 28.dp, end = 28.dp),
                 )
-                Orb(
+                TalkOrb(
                     phase = phase,
                     level = micLevel,
+                    pressed = pushToTalk,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(220.dp)
