@@ -345,7 +345,7 @@ private fun VegaLine(turn: Turn) {
             SelectionContainer {
                 Text(turn.text, style = VegaType.Answer)
             }
-            val meta = turn.model?.let { GeminiApi.shortName(it) } ?: turn.detail
+            val meta = listOfNotNull(turn.model?.let { GeminiApi.shortName(it) }, turn.detail).joinToString(" · ").ifBlank { null }
             if (meta != null) {
                 Spacer(Modifier.height(6.dp))
                 Text(meta, style = VegaType.BodyDim.copy(fontSize = 11.sp, color = VegaColors.Muted), maxLines = 2)

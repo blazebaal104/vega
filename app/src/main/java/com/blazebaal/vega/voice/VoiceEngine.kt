@@ -37,7 +37,12 @@ class VoiceEngine(
     private val models: VoskModels,
     private val wakePhrase: () -> String,
     private val wakeAliases: () -> List<String>,
+    private val wakeSensitivity: () -> Float,
 ) {
+    private val _wakeInfo = MutableStateFlow("")
+    /** Stato del riconoscimento mirato della parola d'attivazione (mostrato nelle impostazioni). */
+    val wakeInfo: StateFlow<String> = _wakeInfo
+
 
     private val _level = MutableStateFlow(0f)
     /** Volume del microfono 0..1, fa pulsare l'orb. */
@@ -202,11 +207,18 @@ class VoiceEngine(
                     pushRing(frame, n)
 
                     val model = models.model
-                    if (model !== recModel) {
-                        runCatching { wakeRec?.close() }
-                        runCatching { capRec?.close() }
-                        wakeRec = null
-                        capRec = null
+                    val phraseNow = wakePhrase()
+                    if (model !== recModel || phraseNow != grammarPhrase) {
+                        if (model !== recModel) {
+                            runCatching { wakeRec?.close() }
+                            runCatching { capRec?.close() }
+                            wakeRec = null
+                            capRec = null
+                        }
+                        runCatching { grammarRec?.close() }
+                        grammarRec = null
+                        grammarTried = false
+                        grammarPhrase = phraseNow
                         recModel = model
                     }
 
@@ -218,7 +230,12 @@ class VoiceEngine(
                         updateNoise(rms)
                         if (wakeEnabled && model != null) {
                             if (wakeRec == null) wakeRec = runCatching { Recognizer(model, RATE.toFloat()) }.getOrNull()
+                            if (grammarRec == null && !grammarTried) {
+                                grammarTried = true
+                                grammarRec = buildGrammar(model)
+                            }
                             wakeRec?.let { detectWake(it, frame, n) }
+                            grammarRec?.let { detectGrammar(it, frame, n) }
                         }
                     }
                 }
@@ -242,8 +259,52 @@ class VoiceEngine(
             gain?.release()
             runCatching { wakeRec?.close() }
             runCatching { capRec?.close() }
+            runCatching { grammarRec?.close() }
+            grammarRec = null
+            grammarTried = false
             _level.value = 0f
         }
+    }
+
+    // Riconoscitore "mirato": conosce solo la frase d'attivazione (e "[unk]" per tutto il resto),
+    // quindi non la confonde con parole più comuni. Scatta solo se è abbastanza sicuro.
+    private var grammarRec: Recognizer? = null
+    private var grammarPhrase: String? = null
+    private var grammarTried = false
+    private var grammarKeyword = "vega"
+
+    private fun buildGrammar(model: org.vosk.Model): Recognizer? {
+        val phrase = WakeWord.normalize(wakePhrase()).ifBlank { "ehi vega" }
+        val keyword = phrase.split(" ").last()
+        grammarKeyword = keyword
+        val variants = linkedSetOf(phrase, keyword)
+        if (keyword == "vega") variants += listOf("ehi vega", "hey vega", "ei vega", "e vega", "ok vega")
+        val vocab = runCatching { models.vocabulary() }.getOrDefault(emptySet())
+        val valid = if (vocab.isEmpty()) variants.toList() else variants.filter { v -> v.split(" ").all { it in vocab } }
+        _wakeInfo.value = when {
+            valid.isEmpty() -> "«$keyword» non è nel vocabolario offline: uso il riconoscimento libero e le varianti allenate."
+            vocab.isEmpty() -> "Riconoscimento mirato attivo."
+            else -> "Riconoscimento mirato attivo per: ${valid.joinToString(", ")}"
+        }
+        if (valid.isEmpty()) return null
+        val grammar = org.json.JSONArray(valid + "[unk]").toString()
+        return runCatching { Recognizer(model, RATE.toFloat(), grammar).apply { setWords(true) } }.getOrNull()
+    }
+
+    private fun detectGrammar(g: Recognizer, frame: ShortArray, n: Int) {
+        if (!g.acceptWaveForm(frame, n)) return
+        val res = runCatching { JSONObject(g.result) }.getOrNull() ?: return
+        if (!res.optString("text").contains(grammarKeyword)) return
+        val words = res.optJSONArray("result") ?: return
+        var sum = 0.0
+        var count = 0
+        for (i in 0 until words.length()) {
+            val w = words.getJSONObject(i)
+            if (w.optString("word") == "[unk]") continue
+            sum += w.optDouble("conf", 0.0)
+            count++
+        }
+        if (count > 0 && sum / count >= wakeSensitivity()) fireWake()
     }
 
     private fun detectWake(r: Recognizer, frame: ShortArray, n: Int) {
@@ -251,11 +312,16 @@ class VoiceEngine(
         val text = if (isFinal) field(r.result, "text") else field(r.partialResult, "partial")
         if (text.isNotEmpty() && WakeWord.detect(text, wakePhrase(), wakeAliases())) {
             r.reset()
-            val now = System.currentTimeMillis()
-            if (now - lastWakeAt > 2000) {
-                lastWakeAt = now
-                _wake.tryEmit(Unit)
-            }
+            fireWake()
+        }
+    }
+
+    private fun fireWake() {
+        val now = System.currentTimeMillis()
+        if (now - lastWakeAt > 2000) {
+            lastWakeAt = now
+            runCatching { grammarRec?.reset() }
+            _wake.tryEmit(Unit)
         }
     }
 

@@ -326,7 +326,11 @@ class Assistant(
             }
         }
 
-        store.append(conversationId, Turn(false, reply.text, model = reply.model, detail = detail))
+        val meta = detail ?: buildString {
+            append("%.1f s".format(reply.elapsedMs / 1000.0).replace('.', ','))
+            if (reply.trace.isNotEmpty()) append(" · saltati: ").append(reply.trace.joinToString(", "))
+        }
+        store.append(conversationId, Turn(false, reply.text, model = reply.model, detail = meta))
         _phase.value = Phase.SPEAKING
         speaker.speak(reply.text)
         return reply.text

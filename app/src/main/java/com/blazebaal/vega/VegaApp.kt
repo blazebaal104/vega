@@ -63,11 +63,12 @@ class VegaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        installCrashLog()
         prefs = Prefs(this)
         gemini = GeminiApi(this) { prefs.effectiveKey() }
         chat = ChatEngine(gemini, prefs)
         voskModels = VoskModels(this)
-        voice = VoiceEngine(this, voskModels, { prefs.wakePhrase.value }, { prefs.wakeAliases.value })
+        voice = VoiceEngine(this, voskModels, { prefs.wakePhrase.value }, { prefs.wakeAliases.value }, { prefs.wakeSensitivity.value })
         speaker = Speaker(this, prefs, gemini)
         conversations = ConversationStore(this)
         updater = Updater(this)
@@ -114,6 +115,28 @@ class VegaApp : Application() {
 
         // Se il modello offline è già scaricato, caricalo subito in background.
         if (voskModels.isDownloaded()) appScope.launch { voskModels.ensure() }
+    }
+
+    /** Salva l'ultimo crash su file: si vede nelle impostazioni e si può copiare. */
+    private fun installCrashLog() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val text = buildString {
+                    append(java.time.LocalDateTime.now()).append(" · build ").append(BuildConfig.VERSION_CODE)
+                    append(" · thread ").append(thread.name).append('\n')
+                    append(android.util.Log.getStackTraceString(error).take(6_000))
+                }
+                java.io.File(filesDir, "last_crash.txt").writeText(text)
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    fun lastCrash(): String? = runCatching { java.io.File(filesDir, "last_crash.txt").takeIf { it.exists() }?.readText() }.getOrNull()
+
+    fun clearCrash() {
+        java.io.File(filesDir, "last_crash.txt").delete()
     }
 
     companion object {

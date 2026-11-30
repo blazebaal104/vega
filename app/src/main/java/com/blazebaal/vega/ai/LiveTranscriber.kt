@@ -165,14 +165,14 @@ class LiveTranscriber(
     }
 
     /** Hai finito di parlare: aspetta il testo definitivo (al massimo [timeoutMs]) e chiude. */
-    suspend fun finish(timeoutMs: Long = 2_500): String? {
+    suspend fun finish(timeoutMs: Long = 1_400): String? {
         flushChunk()
         ended = true
         if (ready) socket?.send(END_MESSAGE)
         if (!failed) {
-            withTimeoutOrNull(timeoutMs) { done.await() }
-            // Piccola attesa per eventuali ultimi pezzi.
-            if (!failed) withTimeoutOrNull(300) { kotlinx.coroutines.delay(300) }
+            // Se il testo definitivo è già arrivato basta un attimo; altrimenti aspetta un po' di più.
+            val alreadyFinal = synchronized(finals) { finals.isNotEmpty() } && interim.isBlank()
+            withTimeoutOrNull(if (alreadyFinal) 350 else timeoutMs) { done.await() }
         }
         socket?.close(1000, null)
         client.dispatcher.executorService.shutdown()

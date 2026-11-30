@@ -154,6 +154,18 @@ private fun DiagnosticsSection(app: VegaApp) {
                     }
                 }
             }
+            val crash = remember { app.lastCrash() }
+            if (crash != null) {
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                Spacer(Modifier.height(14.dp))
+                Text("Ultimo crash", style = VegaType.Body.copy(fontWeight = FontWeight.Medium, color = VegaColors.Danger))
+                Text(crash.lines().take(6).joinToString("\n"), style = VegaType.BodyDim.copy(fontSize = 11.sp))
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Copia") { clipboard.setText(androidx.compose.ui.text.AnnotatedString(crash)) }
+                    Pill("Cancella") { app.clearCrash() }
+                }
+            }
             if (results.isEmpty() && lastError != null) {
                 Spacer(Modifier.height(12.dp))
                 Text("Ultimo errore: $lastError", style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Muted))
@@ -331,6 +343,8 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
     val wake by app.prefs.wakeWord.state.collectAsState()
     val phrase by app.prefs.wakePhrase.state.collectAsState()
     val aliases by app.prefs.wakeAliases.state.collectAsState()
+    val sensitivity by app.prefs.wakeSensitivity.state.collectAsState()
+    val wakeInfo by app.voice.wakeInfo.collectAsState()
     val overlay by app.prefs.overlay.state.collectAsState()
     val haptics by app.prefs.haptics.state.collectAsState()
     val live by app.prefs.liveTranscription.state.collectAsState()
@@ -380,6 +394,20 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
             Text("Meglio due parole facili da distinguere, tipo «ehi vega» o «ok computer».", style = VegaType.BodyDim)
             Spacer(Modifier.height(10.dp))
             InputField(value = phrase, onChange = { app.prefs.wakePhrase.set(it.lowercase()) }, placeholder = "ehi vega")
+            if (wakeInfo.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(wakeInfo, style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Cyan))
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("Sensibilità", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+            Spacer(Modifier.height(4.dp))
+            Text("Alta: ti sente anche se la dici piano, ma può attivarsi per sbaglio.", style = VegaType.BodyDim)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0.8f to "Bassa", 0.62f to "Normale", 0.45f to "Alta").forEach { (v, label) ->
+                    Pill(label, selected = kotlin.math.abs(sensitivity - v) < 0.01f) { app.prefs.wakeSensitivity.set(v) }
+                }
+            }
             Spacer(Modifier.height(14.dp))
             Text("Allenamento", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
             Spacer(Modifier.height(4.dp))

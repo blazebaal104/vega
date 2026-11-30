@@ -100,6 +100,8 @@ class Prefs(context: Context) {
     val wakeWord = Bool("wake_word", false)
     val wakePhrase = Str("wake_phrase", "ehi vega")
     val wakeAliases = StrList("wake_aliases")
+    /** Sicurezza minima richiesta al riconoscimento mirato (più bassa = più sensibile). */
+    val wakeSensitivity = Num("wake_sensitivity", 0.62f)
     val overlay = Bool("overlay", true)
     val haptics = Bool("haptics", true)
     val endPause = Num("end_pause_ms", 900f)

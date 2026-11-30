@@ -39,6 +39,16 @@ object WakeWord {
 
     /** Toglie la parola d'attivazione dall'inizio della frase trascritta. */
     fun strip(text: String, phrase: String = "ehi vega"): String {
+        var current = text.trim()
+        repeat(3) {
+            val next = stripOnce(current, phrase)
+            if (next == current) return next
+            current = next
+        }
+        return current
+    }
+
+    private fun stripOnce(text: String, phrase: String): String {
         val words = phrase.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.map { Regex.escape(it) }
         var out = text
         if (words.isNotEmpty()) {

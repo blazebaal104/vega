@@ -40,6 +40,20 @@ class VoskModels(private val context: Context) {
     var model: Model? = null
         private set
 
+    @Volatile
+    private var vocab: Set<String>? = null
+
+    /** Parole che il modello offline conosce (serve per sapere se "vega" è riconoscibile in modo mirato). */
+    fun vocabulary(): Set<String> {
+        vocab?.let { return it }
+        val file = dir.walkTopDown().firstOrNull { it.name == "words.txt" }
+        val set = file?.useLines { lines ->
+            lines.map { it.substringBefore(' ').trim().lowercase() }.filter { it.isNotEmpty() }.toHashSet()
+        } ?: emptySet()
+        vocab = set
+        return set
+    }
+
     fun isDownloaded(): Boolean = File(dir, "am").exists() && File(dir, "conf").exists()
 
     /** Scarica (se serve) e carica il modello. Restituisce true se è pronto. */

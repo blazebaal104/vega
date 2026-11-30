@@ -224,6 +224,8 @@ private fun GlowWave(phase: Phase, level: Float, progress: Float, modifier: Modi
     Canvas(modifier) {
         val w = size.width
         val h = size.height
+        // Al primo fotogramma l'onda è ancora a zero: niente da disegnare (un raggio 0 manda in crash Android).
+        if (progress < 0.02f || w <= 0f || h <= 0f) return@Canvas
         // Sfumatura generale dal basso
         drawRect(
             Brush.verticalGradient(
@@ -242,7 +244,7 @@ private fun GlowWave(phase: Phase, level: Float, progress: Float, modifier: Modi
         )
         blobs.forEach { (x, color, phaseShift) ->
             val cx = w * (x + 0.08f * sin(time + phaseShift))
-            val r = baseRadius * (0.85f + 0.25f * sin(time * 1.4f + phaseShift))
+            val r = (baseRadius * (0.85f + 0.25f * sin(time * 1.4f + phaseShift))).coerceAtLeast(1f)
             val center = Offset(cx, h + r * 0.35f)
             drawCircle(
                 Brush.radialGradient(listOf(color.copy(alpha = 0.55f * progress), color.copy(alpha = 0.18f * progress), Color.Transparent), center, r),

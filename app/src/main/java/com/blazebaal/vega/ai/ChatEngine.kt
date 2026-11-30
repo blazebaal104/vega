@@ -10,7 +10,13 @@ import org.json.JSONObject
 /** Quanto è impegnativa una richiesta: decide modello e livello di ragionamento. */
 enum class Tier(val label: String) { LIGHT("veloce"), NORMAL("bilanciato"), DEEP("ragionamento") }
 
-data class Reply(val text: String, val model: String?, val tier: Tier)
+data class Reply(
+    val text: String,
+    val model: String?,
+    val tier: Tier,
+    val elapsedMs: Long = 0,
+    val trace: List<String> = emptyList(),
+)
 
 /**
  * Conversazione con Gemini usando il "function calling": il modello decide se rispondere a parole
@@ -49,6 +55,9 @@ class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
         return if (chosen == Prefs.AUTO) chain else listOf(chosen) + GeminiApi.CHAT_MODELS.filter { it != chosen }
     }
 
+    /** Modelli che non accettano il livello di ragionamento: non lo mandiamo più. */
+    private val noThinking = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     suspend fun converse(
         history: MutableList<JSONObject>,
         systemPrompt: String,
@@ -56,20 +65,27 @@ class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
         tier: Tier,
         execute: suspend (name: String, args: JSONObject) -> JSONObject,
     ): Reply = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        val trace = mutableListOf<String>()
         var answer: String? = null
         var usedModel: String? = null
-        var thinking = tier == Tier.DEEP
+        val timeout = when (tier) {
+            Tier.LIGHT -> 15_000
+            Tier.NORMAL -> 25_000
+            Tier.DEEP -> 150_000
+        }
         for (step in 0 until MAX_STEPS) {
-            val (response, model) = api.withFallback(models(tier)) { model ->
+            val (response, model) = api.withFallback(models(tier), trace) { model ->
                 // Se cambia modello, le "firme" del ragionamento del modello precedente non valgono più.
                 if (lastModel != null && model != lastModel) neutralizeSignatures(history)
+                val level = if (model in noThinking) null else thinkingLevel(tier, model)
                 try {
-                    api.generate(model, request(history, systemPrompt, tools, thinking), timeoutMs = if (thinking) 120_000 else 60_000)
+                    api.generate(model, request(history, systemPrompt, tools, level), timeoutMs = timeout)
                 } catch (e: GeminiException) {
-                    // Il modello non accetta il livello di ragionamento: riprova senza.
-                    if (thinking && e.code == 400 && e.detail.contains("think", ignoreCase = true)) {
-                        thinking = false
-                        api.generate(model, request(history, systemPrompt, tools, false))
+                    // Il modello non accetta il livello di ragionamento: riprova senza e ricordatelo.
+                    if (level != null && e.code == 400 && e.detail.contains("think", ignoreCase = true)) {
+                        noThinking += model
+                        api.generate(model, request(history, systemPrompt, tools, null), timeoutMs = timeout)
                     } else throw e
                 }
             }
@@ -119,7 +135,20 @@ class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
             }
             history += JSONObject().put("role", "user").put("parts", responses)
         }
-        Reply(answer ?: "Ci ho messo troppi passaggi. Prova a chiedermelo in un altro modo.", usedModel, tier)
+        Reply(
+            answer ?: "Ci ho messo troppi passaggi. Prova a chiedermelo in un altro modo.",
+            usedModel, tier, System.currentTimeMillis() - started, trace,
+        )
+    }
+
+    /**
+     * I modelli Gemini 3 "ragionano" prima di rispondere, e di base lo fanno parecchio: per le domande
+     * normali lo teniamo al minimo, così la risposta arriva in un paio di secondi.
+     */
+    private fun thinkingLevel(tier: Tier, model: String): String? = when (tier) {
+        Tier.LIGHT -> "minimal"
+        Tier.NORMAL -> if (model.contains("lite")) "minimal" else "low"
+        Tier.DEEP -> "high"
     }
 
     /** Chiamata singola senza strumenti, con risposta JSON (per valutare i messaggi in arrivo, ecc.). */
@@ -152,9 +181,9 @@ class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
         extractText(response).trim()
     }
 
-    private fun request(history: List<JSONObject>, systemPrompt: String, tools: JSONArray, thinking: Boolean): JSONObject {
+    private fun request(history: List<JSONObject>, systemPrompt: String, tools: JSONArray, thinkingLevel: String?): JSONObject {
         val config = JSONObject().put("temperature", 0.8)
-        if (thinking) config.put("thinkingConfig", JSONObject().put("thinkingLevel", "high"))
+        if (thinkingLevel != null) config.put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
         return JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
             .put("contents", JSONArray(history))

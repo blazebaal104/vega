@@ -78,7 +78,8 @@ fun Orb(phase: Phase, level: Float, modifier: Modifier = Modifier, compact: Bool
 
     Canvas(modifier) {
         val c = center
-        val r = size.minDimension / 2f * 0.42f * breath * (1f + energy * 0.14f)
+        val r = (size.minDimension / 2f * 0.42f * breath * (1f + energy * 0.14f)).coerceAtLeast(1f)
+        if (size.minDimension < 4f) return@Canvas
         val spin = if (phase == Phase.THINKING || phase == Phase.TRANSCRIBING) fastSpin else slowSpin
 
         // Alone
@@ -176,6 +177,7 @@ fun AuroraBackground(phase: Phase, modifier: Modifier = Modifier) {
         drawRect(VegaColors.Bg)
         val w = size.width
         val h = size.height
+        if (w < 4f || h < 4f) return@Canvas
         val a = Offset(w * (0.25f + 0.12f * sin(drift)), h * (0.22f + 0.05f * cos(drift * 1.3f)))
         val b = Offset(w * (0.8f + 0.1f * cos(drift)), h * (0.42f + 0.06f * sin(drift * 0.8f)))
         drawCircle(Brush.radialGradient(listOf(glow.copy(alpha = 0.16f), Color.Transparent), a, w * 0.75f), w * 0.75f, a)

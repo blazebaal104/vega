@@ -65,8 +65,8 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
     }
 
     /** Chiamata in streaming (Server-Sent Events): [onChunk] riceve ogni pezzo appena arriva. */
-    fun stream(model: String, body: JSONObject, isCancelled: () -> Boolean, onChunk: (JSONObject) -> Unit) {
-        val conn = open("$BASE/models/$model:streamGenerateContent?alt=sse", 45_000)
+    fun stream(model: String, body: JSONObject, isCancelled: () -> Boolean, timeoutMs: Int = 10_000, onChunk: (JSONObject) -> Unit) {
+        val conn = open("$BASE/models/$model:streamGenerateContent?alt=sse", timeoutMs)
         try {
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
@@ -87,38 +87,70 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
         }
     }
 
-    /** Prova i modelli in ordine e restituisce il risultato insieme al modello che ha risposto. */
-    suspend fun <T> withFallback(models: List<String>, block: suspend (model: String) -> T): Pair<T, String> {
+    /** Modelli "in pausa" dopo un errore (sovraccarico, quota): saltati per un po' invece di riprovarli ogni volta. */
+    private val cooldown = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * Prova i modelli in ordine e restituisce il risultato insieme al modello che ha risposto.
+     * Veloce: se un modello è pieno passa SUBITO al successivo e lo salta per qualche minuto.
+     * [trace] raccoglie cosa è successo (mostrato sotto la risposta).
+     */
+    suspend fun <T> withFallback(
+        models: List<String>,
+        trace: MutableList<String>? = null,
+        block: suspend (model: String) -> T,
+    ): Pair<T, String> {
         if (!hasKey()) throw GeminiException(401, "NO_KEY", "Manca la chiave Gemini")
+        val now = System.currentTimeMillis()
+        val available = models.filter { (cooldown[it] ?: 0L) < now }.ifEmpty { models }
         var last: Exception? = null
-        for (model in models) {
+        for ((index, model) in available.withIndex()) {
+            val isLast = index == available.lastIndex
             for (attempt in 0..1) {
+                val started = System.currentTimeMillis()
                 try {
                     val result = block(model)
                     _lastError.value = null
+                    cooldown.remove(model)
                     return result to model
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: GeminiException) {
                     last = e
+                    val ms = System.currentTimeMillis() - started
                     _lastError.value = "$model → HTTP ${e.code} ${e.status}: ${e.detail.take(200)}"
                     when {
                         e.badKey -> throw e
-                        e.quota || e.modelUnavailable -> break
-                        e.transient -> delay(600L + attempt * 900L)
+                        e.quota -> { pause(model, 10 * 60_000L); trace?.add("${shortName(model)}: quota finita"); break }
+                        e.modelUnavailable -> { pause(model, 60 * 60_000L); trace?.add("${shortName(model)}: non disponibile"); break }
+                        e.transient -> {
+                            pause(model, 3 * 60_000L)
+                            trace?.add("${shortName(model)}: pieno (${ms / 100 / 10.0} s)")
+                            if (!isLast || attempt == 1) break
+                            delay(800)
+                        }
                         else -> throw e
                     }
                 } catch (e: NetworkException) {
                     _lastError.value = "$model → rete: ${e.message}"
-                    if (attempt == 0) delay(700) else throw e
+                    if (attempt == 0) delay(500) else throw e
+                } catch (e: java.net.SocketTimeoutException) {
+                    last = e
+                    pause(model, 3 * 60_000L)
+                    trace?.add("${shortName(model)}: troppo lento")
+                    break
                 } catch (e: IOException) {
                     last = e
                     _lastError.value = "$model → ${e.javaClass.simpleName}: ${e.message}"
-                    delay(400)
+                    break
                 }
             }
         }
         throw last ?: IOException("Nessun modello disponibile")
+    }
+
+    private fun pause(model: String, ms: Long) {
+        cooldown[model] = System.currentTimeMillis() + ms
     }
 
     private fun open(url: String, timeoutMs: Int): HttpURLConnection {
@@ -156,7 +188,7 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
 
         /** Modelli per livello di difficoltà della richiesta. */
-        val LIGHT_MODELS = listOf("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
+        val LIGHT_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
         val CHAT_MODELS = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
         val DEEP_MODELS = listOf("gemini-4-argon", "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-3.6-flash")
 
