@@ -14,9 +14,9 @@ import org.json.JSONObject
  */
 class Transcriber(private val api: GeminiApi) {
 
-    suspend fun transcribe(pcm: ShortArray, sampleRate: Int, hint: String = ""): String? = withContext(Dispatchers.IO) {
+    suspend fun transcribe(pcm: ShortArray, sampleRate: Int, hint: String = "", context: String = ""): String? = withContext(Dispatchers.IO) {
         if (pcm.size < sampleRate / 4) return@withContext null
-        val wav = Wav.encode(pcm, sampleRate)
+        val wav = Wav.encode(Wav.normalize(pcm), sampleRate)
         val audio = JSONObject().put(
             "inlineData",
             JSONObject().put("mimeType", "audio/wav").put("data", Base64.encodeToString(wav, Base64.NO_WRAP)),
@@ -26,7 +26,9 @@ class Transcriber(private val api: GeminiApi) {
             append("Di solito parla italiano; se parla un'altra lingua trascrivi in quella lingua. ")
             append("Usa la punteggiatura corretta. Rispondi SOLO con la trascrizione, senza virgolette né commenti. ")
             append("Se non c'è nessuna frase comprensibile rispondi esattamente: [vuoto]")
-            if (hint.isNotBlank()) append("\nSuggerimento (riconoscimento locale, può contenere errori): \"$hint\"")
+            append("La persona sta parlando al suo assistente vocale sul telefono: può parlare piano, velocemente o con rumore di fondo. ")
+            append("Trascrivi anche le parole dette sottovoce. Nomi propri e app comuni: WhatsApp, Instagram, Spotify, ClasseViva, Google.")
+            if (context.isNotBlank()) append("\nUltima cosa detta dall'assistente (aiuta a capire la risposta): \"$context\"")
         }
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)).put(audio))))

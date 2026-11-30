@@ -16,6 +16,18 @@ object Wav {
         return buffer.array()
     }
 
+    /** Porta il volume a un livello pieno (senza distorcere), così anche la voce bassa si capisce bene. */
+    fun normalize(pcm: ShortArray): ShortArray {
+        var peak = 1
+        for (s in pcm) {
+            val a = kotlin.math.abs(s.toInt())
+            if (a > peak) peak = a
+        }
+        val gain = (29_000.0 / peak).coerceIn(1.0, 12.0)
+        if (gain <= 1.05) return pcm
+        return ShortArray(pcm.size) { i -> (pcm[i] * gain).toInt().coerceIn(-32_768, 32_767).toShort() }
+    }
+
     /** Se i byte sono un WAV restituisce (offset dei dati, sample rate), altrimenti null. */
     fun header(bytes: ByteArray): Pair<Int, Int>? {
         if (bytes.size < 44 || String(bytes, 0, 4) != "RIFF" || String(bytes, 8, 4) != "WAVE") return null

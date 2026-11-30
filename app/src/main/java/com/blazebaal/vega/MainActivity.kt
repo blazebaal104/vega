@@ -112,6 +112,8 @@ class MainActivity : ComponentActivity() {
             add(Manifest.permission.WRITE_CALENDAR)
             add(Manifest.permission.READ_CONTACTS)
             add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.SEND_SMS)
+            add(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE)
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }.filter { !Access.granted(this, it) }
         if (wanted.isNotEmpty()) permissionLauncher.launch(wanted.toTypedArray())

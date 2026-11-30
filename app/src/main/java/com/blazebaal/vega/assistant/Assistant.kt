@@ -235,7 +235,8 @@ class Assistant(
 
         _phase.value = Phase.TRANSCRIBING
         val text: String? = try {
-            transcriber.transcribe(utterance.pcm, VoiceEngine.RATE, hint = utterance.localText)
+            val lastAnswer = currentConversation.value?.turns?.lastOrNull { !it.fromUser }?.text.orEmpty()
+            transcriber.transcribe(utterance.pcm, VoiceEngine.RATE, hint = utterance.localText, context = lastAnswer.take(300))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

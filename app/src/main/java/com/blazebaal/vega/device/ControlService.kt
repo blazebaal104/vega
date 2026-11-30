@@ -63,6 +63,86 @@ class ControlService : AccessibilityService() {
         return false
     }
 
+    /** App in primo piano in questo momento. */
+    fun currentPackage(): String? = rootInActiveWindow?.packageName?.toString()
+
+    /** "Impronta" dello schermo: cambia quando cambia il contenuto. */
+    private fun signature(): String {
+        val root = rootInActiveWindow ?: return ""
+        val sb = StringBuilder(root.packageName ?: "")
+        var count = 0
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || count > 400) return
+            count++
+            n.text?.let { sb.append(it.length).append(it.take(8)) }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
+        }
+        walk(root, 0)
+        return sb.append('#').append(count).toString()
+    }
+
+    /**
+     * Aspetta che lo schermo smetta di cambiare (app caricata) invece di aspettare secondi fissi.
+     * Se [packageName] è indicato aspetta anche che quell'app sia in primo piano.
+     */
+    suspend fun waitStable(maxMs: Long = 3_000, quietMs: Long = 350, packageName: String? = null) {
+        val start = System.currentTimeMillis()
+        var last = ""
+        var stableSince = start
+        while (System.currentTimeMillis() - start < maxMs) {
+            kotlinx.coroutines.delay(110)
+            val pkgOk = packageName == null || currentPackage() == packageName
+            val sig = signature()
+            val now = System.currentTimeMillis()
+            if (sig != last || !pkgOk) {
+                last = sig
+                stableSince = now
+            } else if (now - stableSince >= quietMs && sig.length > 12) {
+                return
+            }
+        }
+    }
+
+    /** Tocca il primo elemento cliccabile il cui testo corrisponde. Restituisce il testo toccato. */
+    fun tapFirstMatching(pattern: Regex): String? {
+        val root = rootInActiveWindow ?: return null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.addLast(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 800) {
+            val node = queue.removeFirst()
+            visited++
+            val label = (node.text ?: node.contentDescription)?.toString()?.trim().orEmpty()
+            if (label.isNotEmpty() && label.length < 40 && node.isVisibleToUser && pattern.containsMatchIn(label)) {
+                var current: AccessibilityNodeInfo? = node
+                while (current != null) {
+                    if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return label
+                    current = current.parent
+                }
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (tapAt(r.exactCenterX(), r.exactCenterY())) return label
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.addLast(it) }
+        }
+        return null
+    }
+
+    /** Tocca un elemento per id (es. il tasto invia di WhatsApp) o per descrizione. */
+    fun tapByIdOrDescription(viewIds: List<String>, descriptions: List<String>): Boolean {
+        val root = rootInActiveWindow ?: return false
+        for (id in viewIds) {
+            root.findAccessibilityNodeInfosByViewId(id).firstOrNull { it.isVisibleToUser }?.let { node ->
+                if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (tapAt(r.exactCenterX(), r.exactCenterY())) return true
+            }
+        }
+        val pattern = Regex("^(" + descriptions.joinToString("|") { Regex.escape(it) } + ")$", RegexOption.IGNORE_CASE)
+        return tapFirstMatching(pattern) != null
+    }
+
     fun tapText(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val node = root.findAccessibilityNodeInfosByText(text)

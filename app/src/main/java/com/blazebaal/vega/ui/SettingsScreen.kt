@@ -603,6 +603,16 @@ private fun PermissionsSection(ctx: Context, tick: Int, request: (Array<String>)
             PermItem("Contatti e chiamate", "«Chiama Marco»", Access.granted(ctx, Manifest.permission.READ_CONTACTS) && Access.granted(ctx, Manifest.permission.CALL_PHONE)) {
                 request(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE))
             },
+            PermItem("SMS", "Inviare SMS a voce", Access.granted(ctx, Manifest.permission.SEND_SMS)) {
+                request(arrayOf(Manifest.permission.SEND_SMS))
+            },
+            PermItem(
+                "Foto",
+                "Inviare le ultime foto a voce",
+                Access.granted(ctx, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE),
+            ) {
+                request(arrayOf(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE))
+            },
             PermItem("Controllo del telefono", "Accessibilità: leggere lo schermo e usare le app", Access.accessibility(ctx)) {
                 ctx.openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             },

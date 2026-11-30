@@ -61,6 +61,18 @@ class ToolExecutor(private val app: VegaApp) {
     val declarations: JSONArray = JSONArray().apply {
         put(fn("web_answer", "Cerca su Google e restituisce una risposta aggiornata. Usalo per meteo, notizie, risultati sportivi, orari, prezzi, ricette, fatti recenti.",
             P("query", "STRING", "la domanda da cercare, completa di luogo e data se servono"), required = listOf("query")))
+        put(fn("school_agenda", "Apre l'app della scuola, va nell'agenda/compiti, legge tutto e lo restituisce in pochi secondi. Usalo SUBITO per qualsiasi domanda su compiti, verifiche, interrogazioni, voti, orario o agenda scolastica.",
+            P("section", "STRING", "cosa cercare", enum = listOf("compiti", "verifiche", "voti", "agenda"))))
+        put(fn("send_message", "Scrive e invia un messaggio a un contatto (anche senza un messaggio precedente).",
+            P("contact", "STRING", "nome in rubrica o numero"),
+            P("text", "STRING", "testo da inviare, in prima persona come lo scriverebbe l'utente"),
+            P("app", "STRING", "app da usare (predefinita WhatsApp)", enum = listOf("whatsapp", "sms")),
+            required = listOf("contact", "text")))
+        put(fn("send_photo", "Invia le ultime foto della galleria a un contatto su WhatsApp.",
+            P("contact", "STRING", "nome in rubrica o numero"),
+            P("count", "INTEGER", "quante delle ultime foto (predefinito 1)"),
+            P("caption", "STRING", "testo facoltativo")
+            , required = listOf("contact")))
         put(fn("read_messages", "Legge i messaggi arrivati di recente (WhatsApp, Telegram, SMS, Instagram...).",
             P("only_new", "BOOLEAN", "true per avere solo quelli non ancora letti")))
         put(fn("reply_to_message", "Invia una risposta nella stessa chat di un messaggio ricevuto.",
@@ -141,6 +153,9 @@ class ToolExecutor(private val app: VegaApp) {
 
     suspend fun execute(name: String, args: JSONObject): JSONObject = when (name) {
         "web_answer" -> JSONObject().put("answer", app.chat.webAnswer(args.getString("query")))
+        "school_agenda" -> schoolAgenda(args.optString("section", "compiti"))
+        "send_message" -> sendMessage(args.getString("contact"), args.getString("text"), args.optString("app", "whatsapp"))
+        "send_photo" -> sendPhoto(args.getString("contact"), args.optInt("count", 1), args.optString("caption"))
         "read_messages" -> readMessages(args.optBoolean("only_new", false))
         "reply_to_message" -> reply(args)
         "set_timer" -> setTimer(args.getInt("seconds"), args.optString("label"))
@@ -481,9 +496,13 @@ class ToolExecutor(private val app: VegaApp) {
             ?: labeled.firstOrNull { it.second.contains(target) }
             ?: labeled.firstOrNull { it.second.length >= 4 && target.contains(it.second) }
             ?: return fail("Non trovo un'app che si chiama \"$name\".")
-        val intent = pm.getLaunchIntentForPackage(best.first.activityInfo.packageName) ?: return fail("Non riesco ad aprire $name.")
+        val pkg = best.first.activityInfo.packageName
+        val intent = pm.getLaunchIntentForPackage(pkg) ?: return fail("Non riesco ad aprire $name.")
         start(intent)
-        return withScreen(ok("Aperta ${best.first.loadLabel(pm)}."), 2000)
+        val result = ok("Aperta ${best.first.loadLabel(pm)}.")
+        val c = control() ?: return result
+        c.waitStable(maxMs = 4_000, packageName = pkg)
+        return result.put("screen", c.screenText())
     }
 
     // ---------- Promemoria, routine, documenti ----------
@@ -532,6 +551,126 @@ class ToolExecutor(private val app: VegaApp) {
         return ok("Creato e aperto. È salvato in Download/Vega/$title.html")
     }
 
+    // ---------- Scuola, messaggi, foto ----------
+
+    /** Trova un'app installata per nome (prima corrispondenza esatta, poi parziale). */
+    private fun findLaunchable(names: List<String>): Pair<String, String>? {
+        val pm = app.packageManager
+        val launchables = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .map { Triple(it.activityInfo.packageName, it.loadLabel(pm).toString(), normalize(it.loadLabel(pm).toString())) }
+        for (n in names.map { normalize(it) }.filter { it.isNotEmpty() }) {
+            launchables.firstOrNull { it.third == n }?.let { return it.first to it.second }
+            launchables.firstOrNull { it.third.contains(n) || it.first.contains(n) }?.let { return it.first to it.second }
+        }
+        return null
+    }
+
+    /**
+     * Lettura veloce dell'app della scuola, senza far "pensare" Gemini a ogni tocco:
+     * apre l'app, aspetta che carichi, entra in Agenda/Compiti, legge e scorre una volta.
+     */
+    private suspend fun schoolAgenda(section: String): JSONObject {
+        val c = control() ?: return noControl()
+        val configured = app.prefs.schoolApp.value.trim()
+        val names = listOfNotNull(configured.ifBlank { null }) +
+            listOf("classeviva", "spaggiari", "argo", "didup", "nuvola", "axios", "registro elettronico", "registro", "scuola")
+        val (pkg, label) = findLaunchable(names) ?: return fail("Non trovo l'app della scuola: scrivine il nome nelle impostazioni di Vega.")
+        val launch = app.packageManager.getLaunchIntentForPackage(pkg) ?: return fail("Non riesco ad aprire $label.")
+        start(launch)
+        c.waitStable(maxMs = 6_000, quietMs = 500, packageName = pkg)
+
+        val screens = mutableListOf(c.screenText(5_000))
+        val target = when (section) {
+            "voti" -> Regex("(?i)\\b(voti|valutazioni|registro voti)\\b")
+            else -> Regex("(?i)\\b(agenda|compiti|planner|calendario|didattica|diario|attivit[aà]|impegni|verifiche)\\b")
+        }
+        val tapped = c.tapFirstMatching(target)
+        if (tapped != null) {
+            c.waitStable(maxMs = 3_500, quietMs = 450)
+            screens += c.screenText(5_000)
+            if (c.scroll(true)) {
+                c.waitStable(maxMs = 1_500, quietMs = 300)
+                screens += c.screenText(4_000)
+            }
+        }
+        val lines = LinkedHashSet<String>()
+        screens.forEach { screen -> screen.lines().map { it.removePrefix("[tap] ").trim() }.filter { it.isNotEmpty() }.forEach { lines += it } }
+        return JSONObject()
+            .put("ok", true)
+            .put("app", label)
+            .put("opened_section", tapped ?: "schermata principale")
+            .put("content", lines.joinToString("\n").take(9_000))
+            .put("note", "Oggi è ${LocalDate.now()}. Rispondi solo con quello che l'utente ha chiesto (es. i compiti per domani), in breve. Se qui non c'è, dillo e proponi di guardare un'altra sezione.")
+    }
+
+    /** Numero in formato internazionale senza "+" (per WhatsApp). */
+    private fun internationalNumber(raw: String): String {
+        var n = raw.filter { it.isDigit() || it == '+' }
+        if (n.startsWith("+")) return n.drop(1)
+        if (n.startsWith("00")) return n.drop(2)
+        n = n.filter { it.isDigit() }
+        // Cellulare italiano senza prefisso
+        if (n.length in 9..10 && n.startsWith("3")) return "39$n"
+        return n
+    }
+
+    private fun resolveNumber(contact: String): Pair<String, String>? {
+        val digits = contact.filter { it.isDigit() || it == '+' }
+        if (digits.length >= 6) return contact to digits
+        if (!Access.granted(app, Manifest.permission.READ_CONTACTS)) return null
+        return findContact(contact)
+    }
+
+    private suspend fun sendMessage(contact: String, text: String, via: String): JSONObject {
+        val (label, number) = resolveNumber(contact) ?: return fail("Non trovo \"$contact\" in rubrica (o manca il permesso dei contatti).")
+        if (via == "sms") {
+            if (!Access.granted(app, Manifest.permission.SEND_SMS)) return fail("Manca il permesso per gli SMS: attivalo nelle impostazioni di Vega.")
+            val sms = app.getSystemService(android.telephony.SmsManager::class.java)
+            val parts = sms.divideMessage(text)
+            sms.sendMultipartTextMessage(number, null, parts, null, null)
+            return ok("SMS inviato a $label.")
+        }
+        if (!isInstalled(WHATSAPP)) return fail("WhatsApp non è installato.")
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=${internationalNumber(number)}&text=" + Uri.encode(text))
+        start(Intent(Intent.ACTION_VIEW, uri).setPackage(WHATSAPP))
+        val c = control() ?: return ok("Ho aperto la chat di $label con il messaggio pronto: manca solo il tasto invia (attiva il controllo del telefono per farlo fare a me).")
+        c.waitStable(maxMs = 5_000, quietMs = 400, packageName = WHATSAPP)
+        val sent = c.tapByIdOrDescription(listOf("$WHATSAPP:id/send"), listOf("Invia", "Send"))
+        return if (sent) ok("Messaggio inviato a $label su WhatsApp.") else fail("Ho aperto la chat di $label ma non trovo il tasto invia.")
+    }
+
+    private suspend fun sendPhoto(contact: String, count: Int, caption: String): JSONObject {
+        val (label, number) = resolveNumber(contact) ?: return fail("Non trovo \"$contact\" in rubrica.")
+        val photoPermission = if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+        if (!Access.granted(app, photoPermission)) return fail("Manca il permesso per le foto: attivalo nelle impostazioni di Vega.")
+        val uris = ArrayList<Uri>()
+        app.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Images.Media._ID), null, null,
+            "${MediaStore.Images.Media.DATE_ADDED} DESC",
+        )?.use { cur ->
+            while (cur.moveToNext() && uris.size < count.coerceIn(1, 10)) {
+                uris += ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cur.getLong(0))
+            }
+        }
+        if (uris.isEmpty()) return fail("Non trovo foto nella galleria.")
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        }
+        intent.setType("image/*")
+            .setPackage(WHATSAPP)
+            .putExtra("jid", internationalNumber(number) + "@s.whatsapp.net")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (caption.isNotBlank()) intent.putExtra(Intent.EXTRA_TEXT, caption)
+        start(intent)
+        val c = control() ?: return ok("Ho preparato le foto per $label su WhatsApp: tocca invia.")
+        c.waitStable(maxMs = 6_000, quietMs = 500, packageName = WHATSAPP)
+        val sent = c.tapByIdOrDescription(listOf("$WHATSAPP:id/send"), listOf("Invia", "Send"))
+        return if (sent) ok("${uris.size} foto inviate a $label.") else fail("Ho preparato le foto per $label ma non trovo il tasto invia.")
+    }
+
     // ---------- Utilità ----------
 
     private fun isInstalled(pkg: String) = runCatching { app.packageManager.getPackageInfo(pkg, 0) }.isSuccess
@@ -542,7 +681,7 @@ class ToolExecutor(private val app: VegaApp) {
 
     private suspend fun withScreen(result: JSONObject, waitMs: Long): JSONObject {
         val service = control() ?: return result
-        delay(waitMs)
+        service.waitStable(maxMs = waitMs.coerceAtLeast(1_200))
         return result.put("screen", service.screenText())
     }
 
@@ -561,5 +700,6 @@ class ToolExecutor(private val app: VegaApp) {
 
     private companion object {
         const val SPOTIFY = "com.spotify.music"
+        const val WHATSAPP = "com.whatsapp"
     }
 }

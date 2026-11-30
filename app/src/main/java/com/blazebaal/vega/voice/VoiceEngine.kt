@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
 import com.blazebaal.vega.Access
@@ -64,7 +65,7 @@ class VoiceEngine(
     private var ringPos = 0
     private var ringFilled = 0
 
-    private var noiseFloor = 300.0
+    private var noiseFloor = 150.0
     private var lastWakeAt = 0L
 
     private class Request(val preRollMs: Int, val maxMs: Int, val noSpeechMs: Int, val endPauseMs: Int) {
@@ -77,6 +78,7 @@ class VoiceEngine(
         var silenceMs = 0
         var elapsedMs = 0
         var localEndpoint = false
+        var lastPartialLength = 0
         val finalText = StringBuilder()
 
         fun append(src: ShortArray, n: Int) {
@@ -154,6 +156,10 @@ class VoiceEngine(
         val suppressor = if (NoiseSuppressor.isAvailable()) {
             runCatching { NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull()
         } else null
+        // Guadagno automatico: alza la voce quando parli piano.
+        val gain = if (AutomaticGainControl.isAvailable()) {
+            runCatching { AutomaticGainControl.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull()
+        } else null
 
         var wakeRec: Recognizer? = null
         var capRec: Recognizer? = null
@@ -209,6 +215,7 @@ class VoiceEngine(
             runCatching { record.stop() }
             record.release()
             suppressor?.release()
+            gain?.release()
             runCatching { wakeRec?.close() }
             runCatching { capRec?.close() }
             _level.value = 0f
@@ -240,6 +247,7 @@ class VoiceEngine(
         req.append(frame, n)
         req.elapsedMs += n * 1000 / RATE
 
+        var heardWords = false
         if (cap != null) {
             if (cap.acceptWaveForm(frame, n)) {
                 val t = field(cap.result, "text")
@@ -249,17 +257,21 @@ class VoiceEngine(
                 }
                 _caption.value = req.finalText.toString().trim()
             } else {
-                _caption.value = (req.finalText.toString() + field(cap.partialResult, "partial")).trim()
+                val partial = field(cap.partialResult, "partial")
+                if (partial.length > req.lastPartialLength) heardWords = true
+                req.lastPartialLength = partial.length
+                _caption.value = (req.finalText.toString() + partial).trim()
             }
         }
 
-        // Rilevamento voce: soglia adattiva sul rumore di fondo.
-        val threshold = max(noiseFloor * 2.8, 350.0)
-        if (rms > threshold) {
+        // Rilevamento voce: soglia adattiva sul rumore di fondo, abbastanza bassa da sentire anche chi parla piano.
+        // Conta come voce anche quando il riconoscitore offline sta capendo nuove parole.
+        val threshold = speechThreshold()
+        if (rms > threshold || heardWords) {
             req.loudFrames++
             req.silenceMs = 0
             req.localEndpoint = false
-            if (req.loudFrames >= 3) req.started = true
+            if (req.loudFrames >= 2 || heardWords) req.started = true
         } else {
             req.loudFrames = 0
             if (req.started) req.silenceMs += n * 1000 / RATE else updateNoise(rms)
@@ -303,8 +315,12 @@ class VoiceEngine(
         return out
     }
 
+    private fun speechThreshold(): Double = max(noiseFloor * 2.2, 160.0)
+
+    /** Aggiorna il rumore di fondo solo con l'audio che NON è voce, così parlare non alza la soglia. */
     private fun updateNoise(rms: Double) {
-        noiseFloor = (noiseFloor * 0.95 + rms * 0.05).coerceIn(60.0, 4000.0)
+        if (rms > speechThreshold()) return
+        noiseFloor = (noiseFloor * 0.97 + rms * 0.03).coerceIn(40.0, 2500.0)
     }
 
     private fun rms(frame: ShortArray, n: Int): Double {
