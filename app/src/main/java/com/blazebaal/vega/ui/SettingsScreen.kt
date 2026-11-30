@@ -345,6 +345,7 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
     val aliases by app.prefs.wakeAliases.state.collectAsState()
     val sensitivity by app.prefs.wakeSensitivity.state.collectAsState()
     val wakeInfo by app.voice.wakeInfo.collectAsState()
+    val wakeWhen by app.prefs.wakeWhen.state.collectAsState()
     val overlay by app.prefs.overlay.state.collectAsState()
     val haptics by app.prefs.haptics.state.collectAsState()
     val live by app.prefs.liveTranscription.state.collectAsState()
@@ -397,6 +398,24 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
             if (wakeInfo.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(wakeInfo, style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Cyan))
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("Quando ascoltare", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+            Spacer(Modifier.height(4.dp))
+            Text("Quando non deve ascoltare, Vega spegne proprio il microfono.", style = VegaType.BodyDim)
+            Spacer(Modifier.height(10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "headphones" to "Schermo acceso o con le cuffie",
+                    "screen_on" to "Solo a schermo acceso",
+                    "unlocked" to "Solo da sbloccato",
+                    "always" to "Sempre",
+                ).forEach { (value, label) ->
+                    Pill(label, selected = wakeWhen == value) {
+                        app.prefs.wakeWhen.set(value)
+                        app.voice.refreshWake()
+                    }
+                }
             }
             Spacer(Modifier.height(14.dp))
             Text("Sensibilità", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))

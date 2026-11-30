@@ -40,7 +40,29 @@ class VoiceEngine(
     private val wakeSensitivity: () -> Float,
     /** true mentre Vega sta parlando (e per un attimo dopo): in quel momento il microfono sentirebbe Vega stessa. */
     private val outputActive: () -> Boolean,
+    /** Se in questo momento è permesso ascoltare la parola d'attivazione (schermo, blocco, cuffie). */
+    private val wakeAllowed: () -> Boolean,
 ) {
+    @Volatile private var allowedCache = true
+    @Volatile private var allowedCheckedAt = 0L
+
+    /** Controlla le condizioni al massimo una volta al secondo. */
+    private fun wakeActive(): Boolean {
+        if (!wakeEnabled) return false
+        val now = System.currentTimeMillis()
+        if (now - allowedCheckedAt > 1_000) {
+            allowedCache = runCatching { wakeAllowed() }.getOrDefault(true)
+            allowedCheckedAt = now
+        }
+        return allowedCache
+    }
+
+    /** Da chiamare quando cambia qualcosa (schermo acceso/spento, sblocco, cuffie, impostazioni). */
+    fun refreshWake() {
+        allowedCheckedAt = 0L
+        _listeningForWake.value = wakeEnabled && wakeActive()
+        ensureThread()
+    }
     private val _wakeInfo = MutableStateFlow("")
     /** Stato del riconoscimento mirato della parola d'attivazione (mostrato nelle impostazioni). */
     val wakeInfo: StateFlow<String> = _wakeInfo
@@ -114,8 +136,7 @@ class VoiceEngine(
 
     fun setWakeEnabled(enabled: Boolean) {
         wakeEnabled = enabled
-        _listeningForWake.value = enabled
-        ensureThread()
+        refreshWake()
     }
 
     /**
@@ -158,7 +179,7 @@ class VoiceEngine(
     private fun ensureThread() {
         synchronized(lock) {
             if (thread != null) return
-            if (!wakeEnabled && request == null) return
+            if (!wakeActive() && request == null) return
             if (!Access.microphone(context)) return
             thread = Thread({ runLoop() }, "vega-audio").also { it.start() }
         }
@@ -240,7 +261,7 @@ class VoiceEngine(
                         handleRecording(req, frame, n, rms, capRec)
                     } else {
                         updateNoise(rms)
-                        if (wakeEnabled && model != null) {
+                        if (wakeActive() && model != null) {
                             if (wakeRec == null) wakeRec = runCatching { Recognizer(model, RATE.toFloat()) }.getOrNull()
                             if (grammarRec == null && !grammarTried) {
                                 grammarTried = true
@@ -252,8 +273,10 @@ class VoiceEngine(
                     }
                 }
                 synchronized(lock) {
-                    if (!wakeEnabled && request == null) {
+                    if (!wakeActive() && request == null) {
+                        // Niente da ascoltare: spegne il microfono (sparisce anche il pallino verde).
                         thread = null
+                        _listeningForWake.value = false
                         return
                     }
                 }

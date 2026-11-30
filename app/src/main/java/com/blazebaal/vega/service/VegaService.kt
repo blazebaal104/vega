@@ -31,6 +31,14 @@ class VegaService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Schermo acceso/spento, sblocco, cuffie: ricontrolla se ascoltare. */
+    private val conditionsReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            VegaApp.instance.voice.refreshWake()
+        }
+    }
+    private var receiverRegistered = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!Access.microphone(this)) {
             stopSelf()
@@ -45,6 +53,18 @@ class VegaService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+        }
+        if (!receiverRegistered) {
+            val filter = android.content.IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(android.media.AudioManager.ACTION_HEADSET_PLUG)
+                addAction("android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED")
+                addAction("android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED")
+            }
+            ContextCompat.registerReceiver(this, conditionsReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            receiverRegistered = true
         }
         scope.launch {
             if (app.voskModels.ensure()) app.voice.setWakeEnabled(true)
@@ -82,6 +102,8 @@ class VegaService : Service() {
     }
 
     override fun onDestroy() {
+        if (receiverRegistered) runCatching { unregisterReceiver(conditionsReceiver) }
+        receiverRegistered = false
         VegaApp.instance.voice.setWakeEnabled(false)
         scope.cancel()
         super.onDestroy()

@@ -102,6 +102,12 @@ class Prefs(context: Context) {
     val wakeAliases = StrList("wake_aliases")
     /** Sicurezza minima richiesta al riconoscimento mirato (più bassa = più sensibile). */
     val wakeSensitivity = Num("wake_sensitivity", 0.7f)
+    /**
+     * Quando ascoltare "Ehi Vega":
+     * "always" sempre · "headphones" schermo acceso oppure cuffie collegate ·
+     * "screen_on" solo schermo acceso · "unlocked" solo telefono sbloccato.
+     */
+    val wakeWhen = Str("wake_when", "headphones")
     val overlay = Bool("overlay", true)
     val haptics = Bool("haptics", true)
     val endPause = Num("end_pause_ms", 900f)

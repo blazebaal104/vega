@@ -68,7 +68,7 @@ class VegaApp : Application() {
         gemini = GeminiApi(this) { prefs.effectiveKey() }
         chat = ChatEngine(gemini, prefs)
         voskModels = VoskModels(this)
-        voice = VoiceEngine(this, voskModels, { prefs.wakePhrase.value }, { prefs.wakeAliases.value }, { prefs.wakeSensitivity.value }, { this::speaker.isInitialized && speaker.isActive() })
+        voice = VoiceEngine(this, voskModels, { prefs.wakePhrase.value }, { prefs.wakeAliases.value }, { prefs.wakeSensitivity.value }, { this::speaker.isInitialized && speaker.isActive() }, { wakeConditionsMet() })
         speaker = Speaker(this, prefs, gemini)
         conversations = ConversationStore(this)
         updater = Updater(this)
@@ -130,6 +130,19 @@ class VegaApp : Application() {
                 java.io.File(filesDir, "last_crash.txt").writeText(text)
             }
             previous?.uncaughtException(thread, error)
+        }
+    }
+
+    /** Le condizioni scelte nelle impostazioni per ascoltare "Ehi Vega". */
+    fun wakeConditionsMet(): Boolean {
+        val power = getSystemService(android.os.PowerManager::class.java)
+        val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+        val screenOn = power.isInteractive
+        return when (prefs.wakeWhen.value) {
+            "screen_on" -> screenOn
+            "unlocked" -> screenOn && !keyguard.isKeyguardLocked
+            "headphones" -> screenOn || Access.headphonesConnected(this)
+            else -> true
         }
     }
 
