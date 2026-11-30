@@ -674,7 +674,7 @@ private fun SchoolSection(app: VegaApp) {
             Spacer(Modifier.height(4.dp))
             Text("Poi chiedi «che compiti ho per domani?».", style = VegaType.BodyDim)
             Spacer(Modifier.height(12.dp))
-            InputField(value = school, onChange = { app.prefs.schoolApp.set(it) }, placeholder = "es. ClasseViva")
+            InputField(value = school, onChange = { app.prefs.schoolApp.set(it) }, placeholder = "es. didUP")
         }
     }
 }

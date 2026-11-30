@@ -62,7 +62,8 @@ class ToolExecutor(private val app: VegaApp) {
         put(fn("web_answer", "Cerca su Google e restituisce una risposta aggiornata. Usalo per meteo, notizie, risultati sportivi, orari, prezzi, ricette, fatti recenti.",
             P("query", "STRING", "la domanda da cercare, completa di luogo e data se servono"), required = listOf("query")))
         put(fn("school_agenda", "Apre l'app della scuola, va nell'agenda/compiti, legge tutto e lo restituisce in pochi secondi. Usalo SUBITO per qualsiasi domanda su compiti, verifiche, interrogazioni, voti, orario o agenda scolastica.",
-            P("section", "STRING", "cosa cercare", enum = listOf("compiti", "verifiche", "voti", "agenda"))))
+            P("section", "STRING", "cosa cercare", enum = listOf("compiti", "verifiche", "voti", "agenda")),
+            P("fresh", "BOOLEAN", "true per ignorare la copia letta di recente")))
         put(fn("send_message", "Scrive e invia un messaggio a un contatto (anche senza un messaggio precedente).",
             P("contact", "STRING", "nome in rubrica o numero"),
             P("text", "STRING", "testo da inviare, in prima persona come lo scriverebbe l'utente"),
@@ -153,7 +154,7 @@ class ToolExecutor(private val app: VegaApp) {
 
     suspend fun execute(name: String, args: JSONObject): JSONObject = when (name) {
         "web_answer" -> JSONObject().put("answer", app.chat.webAnswer(args.getString("query")))
-        "school_agenda" -> schoolAgenda(args.optString("section", "compiti"))
+        "school_agenda" -> schoolAgenda(args.optString("section", "compiti"), args.optBoolean("fresh", false))
         "send_message" -> sendMessage(args.getString("contact"), args.getString("text"), args.optString("app", "whatsapp"))
         "send_photo" -> sendPhoto(args.getString("contact"), args.optInt("count", 1), args.optString("caption"))
         "read_messages" -> readMessages(args.optBoolean("only_new", false))
@@ -565,42 +566,69 @@ class ToolExecutor(private val app: VegaApp) {
         return null
     }
 
+    private var schoolCache: Triple<String, Long, JSONObject>? = null
+
     /**
-     * Lettura veloce dell'app della scuola, senza far "pensare" Gemini a ogni tocco:
-     * apre l'app, aspetta che carichi, entra in Agenda/Compiti, legge e scorre una volta.
+     * Lettura veloce dell'app della scuola (ottimizzata per didUP Famiglia), senza far "pensare" Gemini a ogni tocco:
+     * apre l'app, aspetta che carichi, entra nella sezione giusta, legge, scorre una volta e torna dov'eri.
+     * Il risultato resta in memoria 20 minuti: se lo richiedi, la risposta è immediata.
      */
-    private suspend fun schoolAgenda(section: String): JSONObject {
+    private suspend fun schoolAgenda(section: String, fresh: Boolean): JSONObject {
+        schoolCache?.let { (cachedSection, time, result) ->
+            if (!fresh && cachedSection == section && System.currentTimeMillis() - time < 20 * 60_000) {
+                return JSONObject(result.toString()).put("cached_minutes_ago", (System.currentTimeMillis() - time) / 60_000)
+            }
+        }
         val c = control() ?: return noControl()
         val configured = app.prefs.schoolApp.value.trim()
         val names = listOfNotNull(configured.ifBlank { null }) +
-            listOf("classeviva", "spaggiari", "argo", "didup", "nuvola", "axios", "registro elettronico", "registro", "scuola")
+            listOf("didup", "famiglia", "argo", "classeviva", "spaggiari", "nuvola", "axios", "registro elettronico", "registro")
         val (pkg, label) = findLaunchable(names) ?: return fail("Non trovo l'app della scuola: scrivine il nome nelle impostazioni di Vega.")
+        val previous = c.currentPackage()
         val launch = app.packageManager.getLaunchIntentForPackage(pkg) ?: return fail("Non riesco ad aprire $label.")
         start(launch)
         c.waitStable(maxMs = 6_000, quietMs = 500, packageName = pkg)
 
-        val screens = mutableListOf(c.screenText(5_000))
+        // Sezioni di didUP Famiglia (e nomi simili delle altre app).
         val target = when (section) {
-            "voti" -> Regex("(?i)\\b(voti|valutazioni|registro voti)\\b")
-            else -> Regex("(?i)\\b(agenda|compiti|planner|calendario|didattica|diario|attivit[aà]|impegni|verifiche)\\b")
+            "voti" -> Regex("(?i)\\b(voti giornalieri|voti|valutazioni)\\b")
+            "verifiche" -> Regex("(?i)\\b(promemoria|verifiche|agenda|calendario)\\b")
+            "agenda" -> Regex("(?i)\\b(promemoria|agenda|calendario|planner)\\b")
+            else -> Regex("(?i)\\b(compiti assegnati|compiti|agenda|planner|didattica|diario)\\b")
         }
-        val tapped = c.tapFirstMatching(target)
+        val screens = mutableListOf(c.screenText(5_000))
+        var tapped = c.tapFirstMatching(target)
+        if (tapped == null) {
+            // Le sezioni possono stare nel menu laterale o nella scheda "Altro".
+            if (c.tapFirstMatching(Regex("(?i)^(menu|apri menu|altro|menù|more|apri il riquadro di navigazione)$")) != null) {
+                c.waitStable(maxMs = 1_500, quietMs = 300)
+                tapped = c.tapFirstMatching(target)
+            }
+        }
         if (tapped != null) {
-            c.waitStable(maxMs = 3_500, quietMs = 450)
+            c.waitStable(maxMs = 4_000, quietMs = 450)
             screens += c.screenText(5_000)
             if (c.scroll(true)) {
                 c.waitStable(maxMs = 1_500, quietMs = 300)
                 screens += c.screenText(4_000)
             }
         }
+
+        // Torna all'app che stavi usando.
+        if (previous != null && previous != pkg) {
+            app.packageManager.getLaunchIntentForPackage(previous)?.let { start(it) }
+        }
+
         val lines = LinkedHashSet<String>()
         screens.forEach { screen -> screen.lines().map { it.removePrefix("[tap] ").trim() }.filter { it.isNotEmpty() }.forEach { lines += it } }
-        return JSONObject()
+        val result = JSONObject()
             .put("ok", true)
             .put("app", label)
             .put("opened_section", tapped ?: "schermata principale")
             .put("content", lines.joinToString("\n").take(9_000))
-            .put("note", "Oggi è ${LocalDate.now()}. Rispondi solo con quello che l'utente ha chiesto (es. i compiti per domani), in breve. Se qui non c'è, dillo e proponi di guardare un'altra sezione.")
+            .put("note", "Oggi è ${LocalDate.now()} (${LocalDate.now().dayOfWeek}). Rispondi solo con quello che l'utente ha chiesto (es. i compiti per domani), in breve. Nei registri le verifiche spesso sono nei Promemoria. Se qui non c'è, dillo.")
+        schoolCache = Triple(section, System.currentTimeMillis(), result)
+        return result
     }
 
     /** Numero in formato internazionale senza "+" (per WhatsApp). */
