@@ -304,6 +304,31 @@ class Assistant(
         val tier = chat.classify(userText)
         _tier.value = tier
 
+        // 1) Comandi semplici: eseguiti sul telefono, istantanei, zero richieste.
+        if (app.prefs.quickCommands.value && context == null) {
+            QuickCommands.parse(userText)?.let { cmd ->
+                val result = cmd.tool?.let { runCatching { tools.execute(it, cmd.args) }.getOrNull() } ?: JSONObject().put("ok", true)
+                val say = cmd.reply(result).ifBlank { if (result.optBoolean("ok", true)) "" else result.optString("error") }
+                store.append(conversationId, Turn(false, say.ifBlank { "Fatto." }, model = "telefono", detail = "comando rapido · 0 richieste"))
+                if (say.isNotBlank()) {
+                    _phase.value = Phase.SPEAKING
+                    speaker.speak(say, phoneVoice = true)
+                }
+                return say
+            }
+        }
+
+        // 2) Chiacchiere: Gemini Nano sul telefono, se c'è.
+        if (tier == Tier.LIGHT && app.prefs.localBrain.value && app.localBrain.ready) {
+            val local = runCatching { app.localBrain.answer(userText) }.getOrNull()
+            if (!local.isNullOrBlank()) {
+                store.append(conversationId, Turn(false, local, model = "Gemini Nano", detail = "sul telefono · 0 richieste"))
+                _phase.value = Phase.SPEAKING
+                speaker.speak(local, phoneVoice = true)
+                return local
+            }
+        }
+
         val prompt = if (context != null) "$context\n\n$userText" else userText
         var detail: String? = null
         val reply = historyLock.withLock {
@@ -319,10 +344,20 @@ class Assistant(
                 throw e
             } catch (e: Exception) {
                 rollback(mark)
-                val message = GeminiApi.friendly(e)
-                detail = GeminiApi.technical(e)
-                _error.value = AssistantError(message, detail.orEmpty())
-                com.blazebaal.vega.ai.Reply(message, null, tier)
+                // 3) Quota finita o niente internet: prova a rispondere con Gemini Nano sul telefono.
+                val offline = (e is com.blazebaal.vega.ai.GeminiException && e.quota) || e is com.blazebaal.vega.ai.NetworkException
+                val local = if (offline && app.prefs.localBrain.value && app.localBrain.ready) {
+                    runCatching { app.localBrain.answer(userText, "Non hai internet o strumenti in questo momento: se ti chiedono di fare azioni sul telefono, dillo.") }.getOrNull()
+                } else null
+                if (!local.isNullOrBlank()) {
+                    detail = "sul telefono · " + GeminiApi.friendly(e)
+                    com.blazebaal.vega.ai.Reply(local, "Gemini Nano", tier)
+                } else {
+                    val message = GeminiApi.friendly(e)
+                    detail = GeminiApi.technical(e)
+                    _error.value = AssistantError(message, detail.orEmpty())
+                    com.blazebaal.vega.ai.Reply(message, null, tier)
+                }
             }
         }
 

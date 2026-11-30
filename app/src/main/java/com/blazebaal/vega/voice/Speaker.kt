@@ -96,14 +96,14 @@ class Speaker(context: Context, private val prefs: Prefs, private val api: Gemin
         if (id != null) pending.remove(id)?.complete(Unit)
     }
 
-    suspend fun speak(text: String, voiceOverride: String? = null) {
+    suspend fun speak(text: String, voiceOverride: String? = null, phoneVoice: Boolean = false) {
         val clean = cleanForSpeech(text)
         if (clean.isEmpty()) return
         stopRequested = false
         speakingNow = true
         audio.requestAudioFocus(focusRequest)
         try {
-            val useGemini = prefs.voiceEngine.value == Prefs.ENGINE_GEMINI &&
+            val useGemini = !phoneVoice && prefs.voiceEngine.value == Prefs.ENGINE_GEMINI &&
                 api.hasKey() && (voiceOverride != null || System.currentTimeMillis() > geminiPausedUntil)
             val spoken = if (useGemini) {
                 try {

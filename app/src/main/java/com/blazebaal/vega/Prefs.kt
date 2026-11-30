@@ -122,6 +122,12 @@ class Prefs(context: Context) {
     val announceMode = Str("announce_mode", "off")
     val announceOnlyHeadphones = Bool("announce_headphones", true)
 
+    // Risparmio richieste
+    /** Timer, sveglie, musica, torcia... capiti sul telefono senza usare Gemini. */
+    val quickCommands = Bool("quick_commands", true)
+    /** Chiacchiere e domande semplici con Gemini Nano sul telefono (se disponibile) e come riserva. */
+    val localBrain = Bool("local_brain", true)
+
     // Varie
     val schoolApp = Str("school_app", "")
     val autoUpdate = Bool("auto_update", true)

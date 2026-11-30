@@ -83,6 +83,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Gemini Nano sul telefono (AICore)
+    implementation("com.google.mlkit:genai-prompt:1.0.0-beta4")
 
     // Riconoscimento vocale offline per "Ehi Vega" (nessun bip, gira sul telefono)
     implementation("net.java.dev.jna:jna:5.13.0@aar")

@@ -89,10 +89,40 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
 
     /** Modelli "in pausa" dopo un errore (sovraccarico, quota): saltati per un po' invece di riprovarli ogni volta. */
     private val cooldown = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val quotaUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val _usage = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** Richieste fatte oggi (ora del Pacifico, come conta Google) per modello. */
+    val usage: StateFlow<Map<String, Int>> = _usage
+    private var usageDay = ""
+
+    private fun countRequest(model: String) {
+        val day = java.time.LocalDate.now(PACIFIC).toString()
+        synchronized(this) {
+            if (day != usageDay) {
+                usageDay = day
+                _usage.value = emptyMap()
+            }
+            _usage.value = _usage.value + (model to ((_usage.value[model] ?: 0) + 1))
+        }
+    }
+
+    /** Fino a quando un modello ha la quota esaurita (null se è disponibile). */
+    fun quotaResetAt(model: String): Long? = quotaUntil[model]?.takeIf { it > System.currentTimeMillis() }
+
+    /** Quando la quota finisce, Google dice quanto aspettare; se è quella giornaliera si resetta a mezzanotte del Pacifico. */
+    private fun quotaPause(e: GeminiException): Long {
+        Regex("""retry in ([0-9.]+)s""", RegexOption.IGNORE_CASE).find(e.detail)?.let {
+            return (it.groupValues[1].toDouble() * 1000).toLong().coerceIn(5_000, 24 * 3_600_000L)
+        }
+        val daily = e.detail.contains("PerDay", true) || e.detail.contains("per day", true) || e.detail.contains("free_tier_requests", true)
+        return if (daily) nextPacificMidnight() - System.currentTimeMillis() else 60_000L
+    }
 
     /**
      * Prova i modelli in ordine e restituisce il risultato insieme al modello che ha risposto.
-     * Veloce: se un modello è pieno passa SUBITO al successivo e lo salta per qualche minuto.
+     * - Se un modello è pieno passa SUBITO al successivo e lo salta per qualche minuto.
+     * - Se tutti hanno finito la quota non fa nessuna richiesta (non spreca tempo né tentativi).
      * [trace] raccoglie cosa è successo (mostrato sotto la risposta).
      */
     suspend fun <T> withFallback(
@@ -102,13 +132,19 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
     ): Pair<T, String> {
         if (!hasKey()) throw GeminiException(401, "NO_KEY", "Manca la chiave Gemini")
         val now = System.currentTimeMillis()
-        val available = models.filter { (cooldown[it] ?: 0L) < now }.ifEmpty { models }
+        val notExhausted = models.filter { (quotaUntil[it] ?: 0L) < now }
+        if (notExhausted.isEmpty()) {
+            val reset = models.mapNotNull { quotaUntil[it] }.minOrNull() ?: now
+            throw GeminiException(429, "QUOTA_EXHAUSTED", "Quota gratuita finita fino alle ${hhmm(reset)}")
+        }
+        val available = notExhausted.filter { (cooldown[it] ?: 0L) < now }.ifEmpty { notExhausted }
         var last: Exception? = null
         for ((index, model) in available.withIndex()) {
             val isLast = index == available.lastIndex
             for (attempt in 0..1) {
                 val started = System.currentTimeMillis()
                 try {
+                    countRequest(model)
                     val result = block(model)
                     _lastError.value = null
                     cooldown.remove(model)
@@ -121,7 +157,12 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
                     _lastError.value = "$model → HTTP ${e.code} ${e.status}: ${e.detail.take(200)}"
                     when {
                         e.badKey -> throw e
-                        e.quota -> { pause(model, 10 * 60_000L); trace?.add("${shortName(model)}: quota finita"); break }
+                        e.quota -> {
+                            val until = System.currentTimeMillis() + quotaPause(e)
+                            quotaUntil[model] = until
+                            trace?.add("${shortName(model)}: quota finita fino alle ${hhmm(until)}")
+                            break
+                        }
                         e.modelUnavailable -> { pause(model, 60 * 60_000L); trace?.add("${shortName(model)}: non disponibile"); break }
                         e.transient -> {
                             pause(model, 3 * 60_000L)
@@ -187,20 +228,37 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
     companion object {
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
 
-        /** Modelli per livello di difficoltà della richiesta. */
-        val LIGHT_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
-        val CHAT_MODELS = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-        val DEEP_MODELS = listOf("gemini-4-argon", "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-3.6-flash")
+        /**
+         * Modelli per livello di difficoltà. Nel piano gratuito i Flash-Lite hanno molte più richieste al giorno
+         * dei Flash "grandi", quindi vengono prima; 3.8 Flash si usa per le cose complesse.
+         */
+        val LIGHT_MODELS = listOf("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash")
+        val CHAT_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
+        val DEEP_MODELS = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
-        val TRANSCRIBE_MODELS = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-        val TTS_MODELS = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview")
+        val TRANSCRIBE_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash")
+        val TTS_MODELS = listOf("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview")
+
+        val ALL_MODELS = listOf(
+            "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash",
+            "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts",
+        )
+
+        private val PACIFIC: java.time.ZoneId = java.time.ZoneId.of("America/Los_Angeles")
+
+        /** Le quote giornaliere gratuite ripartono a mezzanotte del Pacifico (le 9 di mattina in Italia). */
+        fun nextPacificMidnight(): Long =
+            java.time.ZonedDateTime.now(PACIFIC).toLocalDate().plusDays(1).atStartOfDay(PACIFIC).toInstant().toEpochMilli()
+
+        fun hhmm(millis: Long): String =
+            java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.systemDefault()))
 
         /** Modelli selezionabili nelle impostazioni. */
         val SELECTABLE = listOf(
-            "auto" to "Automatico: sceglie in base alla richiesta",
-            "gemini-3.1-flash-lite" to "Sempre veloce (3.1 Flash-Lite)",
-            "gemini-3.8-flash" to "Sempre bilanciato (3.8 Flash)",
-            "gemini-4-argon" to "Sempre il più intelligente (4 Argon, se disponibile)",
+            "auto" to "Automatico: sceglie in base alla richiesta (consigliato)",
+            "gemini-3.1-flash-lite" to "Sempre 3.1 Flash-Lite (più richieste gratuite)",
+            "gemini-3.5-flash-lite" to "Sempre 3.5 Flash-Lite",
+            "gemini-3.8-flash" to "Sempre 3.8 Flash (più bravo, poche richieste gratuite)",
         )
 
         fun shortName(model: String): String = model
@@ -218,8 +276,10 @@ class GeminiApi(private val context: Context, private val key: () -> String) {
                 "Mi manca la chiave Gemini. Aprimi le impostazioni e incollala lì."
             e is GeminiException && e.badKey ->
                 "La chiave Gemini non viene accettata. Controlla di averla copiata tutta nelle impostazioni."
+            e is GeminiException && e.status == "QUOTA_EXHAUSTED" ->
+                "Ho finito le richieste gratuite di Gemini. ${e.detail}."
             e is GeminiException && e.quota ->
-                "Ho finito le richieste gratuite di Gemini per adesso. Riprova tra un minuto."
+                "Ho finito le richieste gratuite di Gemini per adesso."
             e is GeminiException && e.transient ->
                 "I server di Gemini sono pieni in questo momento. Riprova tra poco."
             e is NetworkException ->

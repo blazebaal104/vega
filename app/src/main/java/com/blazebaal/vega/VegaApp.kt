@@ -50,6 +50,7 @@ class VegaApp : Application() {
         private set
     lateinit var proactive: Proactive
         private set
+    val localBrain = com.blazebaal.vega.ai.LocalBrain()
 
     val messages = MessageRepository()
 
@@ -112,6 +113,9 @@ class VegaApp : Application() {
         // Routine programmate
         Notifier.ensureChannels(this)
         runCatching { Scheduler.scheduleAll(this, prefs.routines.value) }
+
+        // Cervello sul telefono: controlla se Gemini Nano è già pronto (senza scaricare niente).
+        if (prefs.localBrain.value) appScope.launch { localBrain.prepare(download = false) }
 
         // Se il modello offline è già scaricato, caricalo subito in background.
         if (voskModels.isDownloaded()) appScope.launch { voskModels.ensure() }

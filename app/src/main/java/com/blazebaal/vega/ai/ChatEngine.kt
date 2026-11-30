@@ -160,23 +160,33 @@ class ChatEngine(private val api: GeminiApi, private val prefs: Prefs) {
         JSONObject(extractText(response).trim().removePrefix("```json").removeSuffix("```").trim())
     }
 
-    /** Ricerca sul web con Google Search integrato in Gemini: per meteo, notizie, ricette, orari... */
+    @Volatile
+    private var searchUnavailableUntil = 0L
+
+    /**
+     * Ricerca sul web con Google Search integrato in Gemini. Nel piano gratuito spesso non è disponibile:
+     * in quel caso lo ricorda e risponde con quello che sa, senza sprecare altre richieste.
+     */
     suspend fun webAnswer(query: String): String = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-            .put("contents", JSONArray().put(userText(
-                "Cerca sul web e rispondi in italiano, in modo conciso e con i dati concreti (numeri, orari, nomi). " +
-                    "Domanda: $query",
-            )))
-            .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-        val (response, _) = api.withFallback(GeminiApi.CHAT_MODELS) { model -> api.generate(model, body) }
-        extractText(response).trim()
+        val prompt = "Rispondi in italiano, in modo conciso e con i dati concreti (numeri, orari, nomi). Domanda: $query"
+        if (System.currentTimeMillis() > searchUnavailableUntil) {
+            val body = JSONObject()
+                .put("contents", JSONArray().put(userText(prompt)))
+                .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            try {
+                val (response, _) = api.withFallback(GeminiApi.CHAT_MODELS.take(2)) { model -> api.generate(model, body, 30_000) }
+                return@withContext extractText(response).trim()
+            } catch (e: GeminiException) {
+                if (e.badKey) throw e
+                searchUnavailableUntil = System.currentTimeMillis() + 6 * 3_600_000L
+            }
+        }
+        "RICERCA WEB NON DISPONIBILE con il piano gratuito: rispondi con quello che sai, dicendo che potrebbe non essere aggiornato, oppure usa open_web per aprire la ricerca nel browser."
     }
 
-    /** Scrive un testo lungo e curato (documenti, presentazioni) con il modello più potente. */
+    /** Scrive un testo lungo e curato (documenti, presentazioni) con il modello più bravo disponibile. */
     suspend fun writeLong(instructions: String): String = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-            .put("contents", JSONArray().put(userText(instructions)))
-            .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        val body = JSONObject().put("contents", JSONArray().put(userText(instructions)))
         val (response, _) = api.withFallback(GeminiApi.DEEP_MODELS) { model -> api.generate(model, body, 180_000) }
         extractText(response).trim()
     }

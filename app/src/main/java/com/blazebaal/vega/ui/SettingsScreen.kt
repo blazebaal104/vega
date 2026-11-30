@@ -102,6 +102,7 @@ fun SettingsScreen(app: VegaApp, onBack: () -> Unit) {
             ) {
                 DiagnosticsSection(app)
                 IntelligenceSection(app, ctx)
+                SavingSection(app)
                 PersonalitySection(app)
                 VoiceSection(app)
                 ListeningSection(app, ctx, tick)
@@ -222,6 +223,68 @@ private fun IntelligenceSection(app: VegaApp, ctx: Context) {
                 style = VegaType.BodyDim.copy(fontSize = 12.sp),
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
             )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Risparmio e quote
+
+@Composable
+private fun SavingSection(app: VegaApp) {
+    val scope = rememberCoroutineScope()
+    val quick by app.prefs.quickCommands.state.collectAsState()
+    val local by app.prefs.localBrain.state.collectAsState()
+    val nano by app.localBrain.status.collectAsState()
+    val usage by app.gemini.usage.collectAsState()
+
+    SectionHeader("Richieste gratuite")
+    GlassCard {
+        ToggleRow(
+            "Comandi rapidi sul telefono",
+            "Timer, sveglie, musica, volume, torcia, ora, apri app, chiama: istantanei e senza consumare richieste.",
+            quick,
+        ) { app.prefs.quickCommands.set(it) }
+        RowDivider()
+        ToggleRow(
+            "Cervello sul telefono (Gemini Nano)",
+            "Chiacchiere e domande semplici senza internet né quote; risponde anche quando le richieste gratuite finiscono.",
+            local,
+        ) { on ->
+            app.prefs.localBrain.set(on)
+            if (on) scope.launch { app.localBrain.prepare(download = false) }
+        }
+        if (local) {
+            Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 14.dp)) {
+                Text(nano, style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.Cyan))
+                Spacer(Modifier.height(8.dp))
+                Pill("Prepara / scarica") { scope.launch { app.localBrain.prepare(download = true) } }
+            }
+        }
+        RowDivider()
+        Column(Modifier.padding(18.dp)) {
+            Text("Uso di oggi", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "I limiti gratuiti valgono per progetto Google e ripartono ogni giorno alle 9 (ora italiana). I Flash-Lite ne hanno molti di più dei Flash: Vega li usa per primi.",
+                style = VegaType.BodyDim,
+            )
+            Spacer(Modifier.height(10.dp))
+            GeminiApi.ALL_MODELS.forEach { model ->
+                val count = usage[model] ?: 0
+                val reset = app.gemini.quotaResetAt(model)
+                if (count > 0 || reset != null) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(if (reset != null) VegaColors.Danger else VegaColors.Ok, 6.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(GeminiApi.shortName(model), style = VegaType.Body.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
+                        Text(
+                            "$count richieste" + (reset?.let { " · finite fino alle ${GeminiApi.hhmm(it)}" } ?: ""),
+                            style = VegaType.BodyDim.copy(fontSize = 12.sp),
+                        )
+                    }
+                }
+            }
+            if (usage.isEmpty()) Text("Nessuna richiesta oggi.", style = VegaType.BodyDim.copy(fontSize = 12.sp))
         }
     }
 }
