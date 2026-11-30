@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vega</string>
+    <string name="notif_service_label">Vega – messaggi</string>
+    <string name="control_service_label">Vega – controllo del telefono</string>
+    <string name="accessibility_description">Permette a Vega di leggere lo schermo e di usare le app al posto tuo quando glielo chiedi a voce (per esempio aprire l\'app della scuola e leggerti i compiti).</string>
+</resources>

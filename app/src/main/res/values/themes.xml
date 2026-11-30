@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vega_bg">#FF05060A</color>
+    <color name="vega_cyan">#FF3DF2FF</color>
+    <color name="vega_violet">#FF8B5CFF</color>
+
+    <style name="Theme.Vega" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/vega_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
