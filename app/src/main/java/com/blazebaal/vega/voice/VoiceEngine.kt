@@ -1,0 +1,326 @@
+package com.blazebaal.vega.voice
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
+import android.os.Process
+import com.blazebaal.vega.Access
+import com.blazebaal.vega.assistant.WakeWord
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import org.vosk.Recognizer
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.sqrt
+
+/** Una frase registrata: l'audio grezzo e il testo capito offline (usato come riserva). */
+class Utterance(val pcm: ShortArray, val localText: String)
+
+/**
+ * Il "microfono" di Vega. Un solo flusso audio continuo, senza il riconoscitore di sistema
+ * (era lui a fare quel bip-bip discendente ogni volta che si chiudeva).
+ *
+ * - In attesa: passa l'audio al modello offline per sentire "Ehi Vega".
+ * - In registrazione: salva la frase, mostra i sottotitoli dal vivo e capisce da solo
+ *   quando hai finito di parlare (pausa di silenzio).
+ */
+class VoiceEngine(private val context: Context, private val models: VoskModels) {
+
+    private val _level = MutableStateFlow(0f)
+    /** Volume del microfono 0..1, fa pulsare l'orb. */
+    val level: StateFlow<Float> = _level
+
+    private val _caption = MutableStateFlow("")
+    /** Sottotitoli dal vivo mentre parli. */
+    val caption: StateFlow<String> = _caption
+
+    private val _wake = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val wakeEvents: SharedFlow<Unit> = _wake
+
+    private val _listeningForWake = MutableStateFlow(false)
+    val listeningForWake: StateFlow<Boolean> = _listeningForWake
+
+    @Volatile
+    private var wakeEnabled = false
+
+    private val lock = Any()
+    private var thread: Thread? = null
+    private var request: Request? = null
+
+    // Pre-registrazione: gli ultimi 2 secondi, così "Ehi Vega che ore sono" detto tutto d'un fiato non perde parole.
+    private val ring = ShortArray(RATE * 2)
+    private var ringPos = 0
+    private var ringFilled = 0
+
+    private var noiseFloor = 300.0
+    private var lastWakeAt = 0L
+
+    private class Request(val preRollMs: Int, val maxMs: Int, val noSpeechMs: Int, val endPauseMs: Int) {
+        val result = CompletableDeferred<Utterance?>()
+        var data = ShortArray(RATE * 8)
+        var size = 0
+        var initialized = false
+        var started = false
+        var loudFrames = 0
+        var silenceMs = 0
+        var elapsedMs = 0
+        var localEndpoint = false
+        val finalText = StringBuilder()
+
+        fun append(src: ShortArray, n: Int) {
+            if (size + n > data.size) data = data.copyOf(max(data.size * 2, size + n))
+            System.arraycopy(src, 0, data, size, n)
+            size += n
+        }
+    }
+
+    fun setWakeEnabled(enabled: Boolean) {
+        wakeEnabled = enabled
+        _listeningForWake.value = enabled
+        ensureThread()
+    }
+
+    /**
+     * Registra una frase e ritorna quando hai finito di parlare.
+     * @param preRollMs quanta audio "precedente" includere (dopo "Ehi Vega").
+     * @return null se non hai detto niente o se è stata annullata.
+     */
+    suspend fun record(preRollMs: Int, endPauseMs: Int, maxMs: Int = 25_000, noSpeechMs: Int = 7_000): Utterance? {
+        if (!Access.microphone(context)) return null
+        val req = Request(preRollMs, maxMs, noSpeechMs, endPauseMs)
+        synchronized(lock) {
+            request?.result?.complete(null)
+            request = req
+        }
+        ensureThread()
+        return try {
+            req.result.await()
+        } finally {
+            synchronized(lock) { if (request === req) request = null }
+            req.result.complete(null)
+            _caption.value = ""
+        }
+    }
+
+    fun cancelRecording() {
+        synchronized(lock) {
+            request?.result?.complete(null)
+            request = null
+        }
+    }
+
+    private fun ensureThread() {
+        synchronized(lock) {
+            if (thread != null) return
+            if (!wakeEnabled && request == null) return
+            if (!Access.microphone(context)) return
+            thread = Thread({ runLoop() }, "vega-audio").also { it.start() }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun runLoop() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val record = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minBuf, RATE),
+            )
+        } catch (t: Throwable) {
+            null
+        }
+        if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+            record?.release()
+            synchronized(lock) {
+                request?.result?.complete(null)
+                request = null
+                thread = null
+            }
+            return
+        }
+        val suppressor = if (NoiseSuppressor.isAvailable()) {
+            runCatching { NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull()
+        } else null
+
+        var wakeRec: Recognizer? = null
+        var capRec: Recognizer? = null
+        var recModel: Any? = null
+        val frame = ShortArray(FRAME)
+
+        try {
+            record.startRecording()
+            while (true) {
+                val n = record.read(frame, 0, FRAME)
+                if (n <= 0) {
+                    Thread.sleep(40)
+                } else {
+                    val rms = rms(frame, n)
+                    _level.value = toLevel(rms)
+                    pushRing(frame, n)
+
+                    val model = models.model
+                    if (model !== recModel) {
+                        runCatching { wakeRec?.close() }
+                        runCatching { capRec?.close() }
+                        wakeRec = null
+                        capRec = null
+                        recModel = model
+                    }
+
+                    val req = synchronized(lock) { request }
+                    if (req != null) {
+                        if (model != null && capRec == null) capRec = runCatching { Recognizer(model, RATE.toFloat()) }.getOrNull()
+                        handleRecording(req, frame, n, rms, capRec)
+                    } else {
+                        updateNoise(rms)
+                        if (wakeEnabled && model != null) {
+                            if (wakeRec == null) wakeRec = runCatching { Recognizer(model, RATE.toFloat()) }.getOrNull()
+                            wakeRec?.let { detectWake(it, frame, n) }
+                        }
+                    }
+                }
+                synchronized(lock) {
+                    if (!wakeEnabled && request == null) {
+                        thread = null
+                        return
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            synchronized(lock) {
+                request?.result?.complete(null)
+                request = null
+                thread = null
+            }
+        } finally {
+            runCatching { record.stop() }
+            record.release()
+            suppressor?.release()
+            runCatching { wakeRec?.close() }
+            runCatching { capRec?.close() }
+            _level.value = 0f
+        }
+    }
+
+    private fun detectWake(r: Recognizer, frame: ShortArray, n: Int) {
+        val isFinal = r.acceptWaveForm(frame, n)
+        val text = if (isFinal) field(r.result, "text") else field(r.partialResult, "partial")
+        if (text.isNotEmpty() && WakeWord.detect(text)) {
+            r.reset()
+            val now = System.currentTimeMillis()
+            if (now - lastWakeAt > 2000) {
+                lastWakeAt = now
+                _wake.tryEmit(Unit)
+            }
+        }
+    }
+
+    private fun handleRecording(req: Request, frame: ShortArray, n: Int, rms: Double, cap: Recognizer?) {
+        if (!req.initialized) {
+            req.initialized = true
+            cap?.reset()
+            if (req.preRollMs > 0) {
+                val pre = ringTail(RATE * req.preRollMs / 1000)
+                req.append(pre, pre.size)
+            }
+        }
+        req.append(frame, n)
+        req.elapsedMs += n * 1000 / RATE
+
+        if (cap != null) {
+            if (cap.acceptWaveForm(frame, n)) {
+                val t = field(cap.result, "text")
+                if (t.isNotBlank()) {
+                    req.finalText.append(t).append(' ')
+                    req.localEndpoint = true
+                }
+                _caption.value = req.finalText.toString().trim()
+            } else {
+                _caption.value = (req.finalText.toString() + field(cap.partialResult, "partial")).trim()
+            }
+        }
+
+        // Rilevamento voce: soglia adattiva sul rumore di fondo.
+        val threshold = max(noiseFloor * 2.8, 350.0)
+        if (rms > threshold) {
+            req.loudFrames++
+            req.silenceMs = 0
+            req.localEndpoint = false
+            if (req.loudFrames >= 3) req.started = true
+        } else {
+            req.loudFrames = 0
+            if (req.started) req.silenceMs += n * 1000 / RATE else updateNoise(rms)
+        }
+
+        val finished = when {
+            req.started && req.silenceMs >= req.endPauseMs -> true
+            req.started && req.localEndpoint && req.silenceMs >= 450 -> true
+            req.elapsedMs >= req.maxMs -> true
+            else -> false
+        }
+        if (finished) {
+            val text = (req.finalText.toString() + field(cap?.finalResult, "text")).trim()
+            complete(req, Utterance(req.data.copyOf(req.size), text))
+        } else if (!req.started && req.elapsedMs >= req.noSpeechMs) {
+            complete(req, null)
+        }
+    }
+
+    private fun complete(req: Request, result: Utterance?) {
+        synchronized(lock) { if (request === req) request = null }
+        req.result.complete(result)
+    }
+
+    private fun pushRing(frame: ShortArray, n: Int) {
+        for (i in 0 until n) {
+            ring[ringPos] = frame[i]
+            ringPos = (ringPos + 1) % ring.size
+        }
+        ringFilled = minOf(ring.size, ringFilled + n)
+    }
+
+    private fun ringTail(samples: Int): ShortArray {
+        val count = minOf(samples, ringFilled)
+        val out = ShortArray(count)
+        var idx = (ringPos - count + ring.size) % ring.size
+        for (i in 0 until count) {
+            out[i] = ring[idx]
+            idx = (idx + 1) % ring.size
+        }
+        return out
+    }
+
+    private fun updateNoise(rms: Double) {
+        noiseFloor = (noiseFloor * 0.95 + rms * 0.05).coerceIn(60.0, 4000.0)
+    }
+
+    private fun rms(frame: ShortArray, n: Int): Double {
+        var sum = 0.0
+        for (i in 0 until n) {
+            val v = frame[i].toDouble()
+            sum += v * v
+        }
+        return sqrt(sum / n)
+    }
+
+    private fun toLevel(rms: Double): Float {
+        val db = 20 * log10(max(rms, 1.0) / 32768.0) // -90..0
+        return ((db + 55) / 45).toFloat().coerceIn(0f, 1f)
+    }
+
+    private fun field(json: String?, key: String): String =
+        if (json.isNullOrBlank()) "" else runCatching { JSONObject(json).optString(key) }.getOrDefault("").trim()
+
+    companion object {
+        const val RATE = 16_000
+        private const val FRAME = 800 // 50 ms
+    }
+}

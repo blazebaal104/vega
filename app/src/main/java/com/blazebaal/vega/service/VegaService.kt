@@ -1,4 +1,4 @@
-package com.blazebaal.vega.voice
+package com.blazebaal.vega.service
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,81 +16,74 @@ import com.blazebaal.vega.Access
 import com.blazebaal.vega.MainActivity
 import com.blazebaal.vega.R
 import com.blazebaal.vega.VegaApp
-import com.blazebaal.vega.assistant.WakeWord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Servizio sempre attivo (con notifica fissa) che ascolta "Ehi Vega" anche a schermo spento.
- *
- * Versione 1: usa il riconoscimento vocale di sistema in loop. Funziona subito ma consuma
- * batteria e su alcuni telefoni fa un "bip" a ogni giro. Il passo successivo è sostituirlo
- * con un motore di wake word dedicato (Porcupine o openWakeWord), che gira offline e consuma poco.
+ * Servizio sempre attivo (con notifica silenziosa) che tiene acceso il microfono per "Ehi Vega",
+ * anche a schermo spento. L'ascolto avviene sul telefono con il modello offline: niente bip, niente internet.
  */
-class WakeWordService : Service() {
+class VegaService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var loop: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!Access.microphone(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startInForeground()
         val app = VegaApp.instance
-        if (intent?.action == ACTION_TALK) app.assistant.startVoiceSession()
-        if (loop?.isActive != true) loop = scope.launch { listenLoop(app) }
-        return START_STICKY
-    }
-
-    private suspend fun listenLoop(app: VegaApp) {
-        while (currentCoroutineContext().isActive) {
-            if (app.assistant.isBusy) {
-                delay(400)
-                continue
+        when (intent?.action) {
+            ACTION_TALK -> app.assistant.startVoiceSession()
+            ACTION_STOP -> {
+                app.prefs.wakeWord.set(false)
+                stopSelf()
+                return START_NOT_STICKY
             }
-            val heard = app.speech.listen(silenceMs = 700, maxMs = 8000, preferOffline = true)
-            if (heard.isNullOrBlank()) {
-                delay(250)
-                continue
-            }
-            val command = WakeWord.extractCommand(heard) ?: continue
-            app.assistant.startVoiceSession(command.ifBlank { null })
-            delay(500)
         }
+        scope.launch {
+            if (app.voskModels.ensure()) app.voice.setWakeEnabled(true)
+        }
+        return START_STICKY
     }
 
     private fun startInForeground() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Vega in ascolto", NotificationManager.IMPORTANCE_MIN),
+            NotificationChannel(CHANNEL_ID, "Vega in ascolto", NotificationManager.IMPORTANCE_MIN).apply {
+                setShowBadge(false)
+                setSound(null, null)
+            },
         )
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
-        )
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val talk = PendingIntent.getService(
-            this, 1, Intent(this, WakeWordService::class.java).setAction(ACTION_TALK), PendingIntent.FLAG_IMMUTABLE,
+            this, 1, Intent(this, VegaService::class.java).setAction(ACTION_TALK), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 2, Intent(this, VegaService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_vega)
             .setContentTitle("Vega è in ascolto")
-            .setContentText("Di' «Ehi Vega»")
+            .setContentText("Di' «Ehi Vega» quando ti serve")
             .setOngoing(true)
+            .setSilent(true)
             .setContentIntent(open)
             .addAction(0, "Parla", talk)
+            .addAction(0, "Spegni", stop)
             .build()
         val type = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
     }
 
     override fun onDestroy() {
+        VegaApp.instance.voice.setWakeEnabled(false)
         scope.cancel()
-        VegaApp.instance.speech.cancelCurrent()
         super.onDestroy()
     }
 
@@ -98,14 +91,15 @@ class WakeWordService : Service() {
         private const val CHANNEL_ID = "vega_listening"
         private const val NOTIFICATION_ID = 1
         const val ACTION_TALK = "com.blazebaal.vega.TALK"
+        const val ACTION_STOP = "com.blazebaal.vega.STOP"
 
         fun start(context: Context) {
             if (!Access.microphone(context)) return
-            ContextCompat.startForegroundService(context, Intent(context, WakeWordService::class.java))
+            ContextCompat.startForegroundService(context, Intent(context, VegaService::class.java))
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, WakeWordService::class.java))
+            context.stopService(Intent(context, VegaService::class.java))
         }
     }
 }

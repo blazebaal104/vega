@@ -21,6 +21,13 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Scarica i font (Space Grotesk, Inter)
+        run: |
+          mkdir -p app/src/main/res/font
+          curl -fsSL -o app/src/main/res/font/space_grotesk.ttf "https://github.com/google/fonts/raw/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf"
+          curl -fsSL -o app/src/main/res/font/inter.ttf "https://github.com/google/fonts/raw/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf"
+          ls -la app/src/main/res/font
+
       - name: Compila
         run: |
           chmod +x gradlew
@@ -34,10 +41,11 @@ jobs:
           name: Vega-apk
           path: Vega.apk
 
-      # Pubblica l'APK in "Releases": si scarica direttamente dal telefono.
+      # Pubblica l'APK in "Releases": l'aggiornatore dentro Vega controlla qui.
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Vega build ${{ github.run_number }}
+          body: ${{ github.event.head_commit.message }}
           files: Vega.apk
           make_latest: true

@@ -8,3 +8,5 @@
 /captures/
 .externalNativeBuild/
 .cxx/
+# Scaricati dalla build (vedi .github/workflows/build-apk.yml)
+/app/src/main/res/font/

@@ -2,4 +2,4 @@
 # La chiave resta sul tuo PC: local.properties è nel .gitignore, non finisce su GitHub.
 GEMINI_API_KEY=incolla-qui-la-tua-chiave
 # Facoltativo: cambia modello senza toccare il codice
-GEMINI_MODEL=gemini-3.8-flash
+# (il modello si sceglie nelle impostazioni dell app)

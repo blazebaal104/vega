@@ -1,56 +1,111 @@
 package com.blazebaal.vega
 
+import android.app.Activity
 import android.app.Application
-import com.blazebaal.vega.ai.GeminiClient
+import android.os.Bundle
+import com.blazebaal.vega.ai.ChatEngine
+import com.blazebaal.vega.ai.GeminiApi
+import com.blazebaal.vega.ai.Transcriber
 import com.blazebaal.vega.assistant.Assistant
+import com.blazebaal.vega.assistant.ConversationStore
 import com.blazebaal.vega.device.ToolExecutor
 import com.blazebaal.vega.messages.MessageRepository
+import com.blazebaal.vega.service.OverlayController
+import com.blazebaal.vega.update.Updater
 import com.blazebaal.vega.voice.Speaker
-import com.blazebaal.vega.voice.SpeechInput
+import com.blazebaal.vega.voice.VoiceEngine
+import com.blazebaal.vega.voice.VoskModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-/** Punto d'ingresso: crea una volta sola voce, messaggi e "cervello" e li condivide con tutta l'app. */
+/** Crea una volta sola tutti i pezzi di Vega e li condivide con app, servizio e overlay. */
 class VegaApp : Application() {
 
-    lateinit var settings: VegaSettings
+    lateinit var prefs: Prefs
+        private set
+    lateinit var gemini: GeminiApi
+        private set
+    lateinit var chat: ChatEngine
+        private set
+    lateinit var voskModels: VoskModels
+        private set
+    lateinit var voice: VoiceEngine
         private set
     lateinit var speaker: Speaker
         private set
-    lateinit var speech: SpeechInput
+    lateinit var conversations: ConversationStore
         private set
     lateinit var assistant: Assistant
+        private set
+    lateinit var updater: Updater
+        private set
+    lateinit var overlay: OverlayController
         private set
 
     val messages = MessageRepository()
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    private var startedActivities = 0
+    private val _foreground = MutableStateFlow(false)
+    val foreground: StateFlow<Boolean> = _foreground
+    val isInForeground: Boolean get() = _foreground.value
+
     override fun onCreate() {
         super.onCreate()
         instance = this
-        settings = VegaSettings(this)
-        speaker = Speaker(this)
-        speech = SpeechInput(this)
+        prefs = Prefs(this)
+        gemini = GeminiApi { prefs.effectiveKey() }
+        chat = ChatEngine(gemini, prefs)
+        voskModels = VoskModels(this)
+        voice = VoiceEngine(this, voskModels)
+        speaker = Speaker(this, prefs, gemini)
+        conversations = ConversationStore(this)
+        updater = Updater(this)
         assistant = Assistant(
             app = this,
-            gemini = GeminiClient(
-                apiKey = { settings.geminiKey.value.ifBlank { BuildConfig.GEMINI_API_KEY } },
-                model = BuildConfig.GEMINI_MODEL,
-            ),
+            chat = chat,
+            transcriber = Transcriber(gemini),
             tools = ToolExecutor(this),
-            speech = speech,
+            voice = voice,
             speaker = speaker,
+            store = conversations,
         )
+        overlay = OverlayController(this)
+        overlay.start()
 
-        // Quando arriva un messaggio e la lettura automatica è attiva, Vega lo legge ad alta voce.
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities++
+                _foreground.value = true
+            }
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                _foreground.value = startedActivities > 0
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+
+        // "Ehi Vega" sentito dal microfono
+        appScope.launch { voice.wakeEvents.collect { assistant.onWake() } }
+
+        // Messaggi in arrivo letti ad alta voce (se attivato)
         appScope.launch {
             messages.incoming.collect { msg ->
-                if (settings.announceMessages.value) assistant.announce(msg)
+                if (prefs.announce.value) assistant.announce(msg)
             }
         }
+
+        // Se il modello offline è già scaricato, caricalo subito in background.
+        if (voskModels.isDownloaded()) appScope.launch { voskModels.ensure() }
     }
 
     companion object {
