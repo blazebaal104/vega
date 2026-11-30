@@ -68,7 +68,7 @@ class VegaApp : Application() {
         gemini = GeminiApi(this) { prefs.effectiveKey() }
         chat = ChatEngine(gemini, prefs)
         voskModels = VoskModels(this)
-        voice = VoiceEngine(this, voskModels, { prefs.wakePhrase.value }, { prefs.wakeAliases.value }, { prefs.wakeSensitivity.value })
+        voice = VoiceEngine(this, voskModels, { prefs.wakePhrase.value }, { prefs.wakeAliases.value }, { prefs.wakeSensitivity.value }, { this::speaker.isInitialized && speaker.isActive() })
         speaker = Speaker(this, prefs, gemini)
         conversations = ConversationStore(this)
         updater = Updater(this)

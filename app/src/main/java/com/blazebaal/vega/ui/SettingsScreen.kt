@@ -404,7 +404,7 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
             Text("Alta: ti sente anche se la dici piano, ma può attivarsi per sbaglio.", style = VegaType.BodyDim)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0.8f to "Bassa", 0.62f to "Normale", 0.45f to "Alta").forEach { (v, label) ->
+                listOf(0.85f to "Bassa", 0.7f to "Normale", 0.55f to "Alta").forEach { (v, label) ->
                     Pill(label, selected = kotlin.math.abs(sensitivity - v) < 0.01f) { app.prefs.wakeSensitivity.set(v) }
                 }
             }

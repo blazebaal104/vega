@@ -64,6 +64,11 @@ class Speaker(context: Context, private val prefs: Prefs, private val api: Gemin
     val engineInUse: StateFlow<String> = _engineInUse
 
     @Volatile private var stopRequested = false
+    @Volatile private var speakingNow = false
+    @Volatile private var lastSpokeAt = 0L
+
+    /** true mentre parla e per [tailMs] dopo (l'eco nella stanza dura ancora un attimo). */
+    fun isActive(tailMs: Long = 700): Boolean = speakingNow || System.currentTimeMillis() - lastSpokeAt < tailMs
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var geminiPausedUntil = 0L
     @Volatile private var legacyFormat = false
@@ -95,6 +100,7 @@ class Speaker(context: Context, private val prefs: Prefs, private val api: Gemin
         val clean = cleanForSpeech(text)
         if (clean.isEmpty()) return
         stopRequested = false
+        speakingNow = true
         audio.requestAudioFocus(focusRequest)
         try {
             val useGemini = prefs.voiceEngine.value == Prefs.ENGINE_GEMINI &&
@@ -120,6 +126,8 @@ class Speaker(context: Context, private val prefs: Prefs, private val api: Gemin
             } else false
             if (!spoken && !stopRequested) speakSystem(clean)
         } finally {
+            speakingNow = false
+            lastSpokeAt = System.currentTimeMillis()
             _level.value = 0f
             audio.abandonAudioFocusRequest(focusRequest)
         }

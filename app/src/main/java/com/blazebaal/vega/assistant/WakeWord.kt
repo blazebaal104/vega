@@ -9,11 +9,11 @@ import java.text.Normalizer
  * 3) gli "alias" imparati con l'allenamento: come il modello offline sente davvero la TUA voce.
  */
 object WakeWord {
-    private const val NAMES = "vega|vegas|wega|bega|vegan|vecca|vela|veda|bega"
-    private const val CALLS = "ehi|hey|ehy|ei|eh|e|ok|okay|ciao|hei|hej|ai|a"
+    // Solo varianti che nel parlato normale non capitano per caso (niente "e veda", "a vela"...).
+    private const val NAMES = "vega|vegas|wega|bega"
+    private const val CALLS = "ehi|hey|ehy|ei|hei|ok|okay"
 
-    private val defaultPattern = Regex("""\b(?:$CALLS)\s+(?:$NAMES)\b""")
-    private val defaultAlone = Regex("""^\s*(?:vega|vegas|wega)\s*$""")
+    private val defaultStart = Regex("""^(?:$CALLS)\s+(?:$NAMES)\b""")
 
     fun normalize(s: String): String =
         Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
@@ -22,17 +22,22 @@ object WakeWord {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-    /** true se nel testo riconosciuto c'è la parola d'attivazione. */
+    /**
+     * true se il testo riconosciuto INIZIA con la parola d'attivazione (o è solo quella).
+     * Il riconoscitore offline divide il parlato a ogni pausa: chiedendo che la frase sia all'inizio,
+     * "ehi vega" detto in mezzo a un discorso con altre persone non fa scattare niente.
+     */
     fun detect(text: String, phrase: String, aliases: List<String>): Boolean {
-        val t = " " + normalize(text) + " "
+        val t = normalize(text)
         if (t.isBlank()) return false
+        fun startsWithPhrase(p: String) = p.isNotEmpty() && (t == p || t.startsWith("$p "))
         val p = normalize(phrase)
-        if (p.isNotEmpty() && t.contains(" $p ")) return true
-        if (aliases.any { a -> normalize(a).let { it.isNotEmpty() && t.contains(" $it ") } }) return true
-        // Le varianti di "ehi vega" restano sempre attive se la frase contiene "vega".
+        if (p.contains(' ') && startsWithPhrase(p)) return true
+        if (!p.contains(' ') && t == p) return true
+        // Varianti imparate con l'allenamento: almeno due parole, sempre all'inizio.
+        if (aliases.map { normalize(it) }.any { it.contains(' ') && startsWithPhrase(it) }) return true
         if (p.contains("vega")) {
-            val n = t.trim()
-            if (defaultPattern.containsMatchIn(n) || defaultAlone.matches(n)) return true
+            if (defaultStart.containsMatchIn(t) || t == "vega") return true
         }
         return false
     }
@@ -55,7 +60,7 @@ object WakeWord {
             val custom = Regex("""^\W*${words.joinToString("""\W+""")}\b[\s,.!?:;]*""", RegexOption.IGNORE_CASE)
             out = out.replaceFirst(custom, "")
         }
-        val generic = Regex("""^\W*(?:(?:$CALLS)\W+)?(?:vega|vegas|wega|bega)\b[\s,.!?:;]*""", RegexOption.IGNORE_CASE)
+        val generic = Regex("""^\W*(?:(?:ehi|hey|ehy|ei|hei|ok|okay|e)\W+)?(?:vega|vegas|wega|bega)\b[\s,.!?:;]*""", RegexOption.IGNORE_CASE)
         return out.replaceFirst(generic, "").trim()
     }
 

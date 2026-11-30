@@ -38,6 +38,8 @@ class VoiceEngine(
     private val wakePhrase: () -> String,
     private val wakeAliases: () -> List<String>,
     private val wakeSensitivity: () -> Float,
+    /** true mentre Vega sta parlando (e per un attimo dopo): in quel momento il microfono sentirebbe Vega stessa. */
+    private val outputActive: () -> Boolean,
 ) {
     private val _wakeInfo = MutableStateFlow("")
     /** Stato del riconoscimento mirato della parola d'attivazione (mostrato nelle impostazioni). */
@@ -100,6 +102,7 @@ class VoiceEngine(
         var elapsedMs = 0
         var localEndpoint = false
         var lastPartialLength = 0
+        var mutedMs = 0
         val finalText = StringBuilder()
 
         fun append(src: ShortArray, n: Int) {
@@ -189,6 +192,10 @@ class VoiceEngine(
         val gain = if (AutomaticGainControl.isAvailable()) {
             runCatching { AutomaticGainControl.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull()
         } else null
+        // Cancellazione dell'eco: toglie dal microfono la voce di Vega che esce dall'altoparlante.
+        val echo = if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+            runCatching { android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull()
+        } else null
 
         var wakeRec: Recognizer? = null
         var capRec: Recognizer? = null
@@ -223,7 +230,12 @@ class VoiceEngine(
                     }
 
                     val req = synchronized(lock) { request }
-                    if (req != null) {
+                    if (outputActive()) {
+                        // Vega sta parlando: ignora quello che sente, altrimenti si ascolterebbe da sola.
+                        runCatching { wakeRec?.reset() }
+                        runCatching { grammarRec?.reset() }
+                        if (req != null) req.mutedMs += n * 1000 / RATE
+                    } else if (req != null) {
                         if (model != null && capRec == null) capRec = runCatching { Recognizer(model, RATE.toFloat()) }.getOrNull()
                         handleRecording(req, frame, n, rms, capRec)
                     } else {
@@ -257,6 +269,7 @@ class VoiceEngine(
             record.release()
             suppressor?.release()
             gain?.release()
+            echo?.release()
             runCatching { wakeRec?.close() }
             runCatching { capRec?.close() }
             runCatching { grammarRec?.close() }
@@ -296,6 +309,9 @@ class VoiceEngine(
         val res = runCatching { JSONObject(g.result) }.getOrNull() ?: return
         if (!res.optString("text").contains(grammarKeyword)) return
         val words = res.optJSONArray("result") ?: return
+        if (words.length() == 0) return
+        // La frase deve aprire il discorso: se prima c'erano altre parole stavi parlando d'altro.
+        if (words.getJSONObject(0).optString("word") == "[unk]") return
         var sum = 0.0
         var count = 0
         for (i in 0 until words.length()) {
@@ -304,7 +320,10 @@ class VoiceEngine(
             sum += w.optDouble("conf", 0.0)
             count++
         }
-        if (count > 0 && sum / count >= wakeSensitivity()) fireWake()
+        val confidence = if (count > 0) sum / count else 0.0
+        // "vega" da sola è più facile da confondere: serve più sicurezza.
+        val needed = if (count == 1) maxOf(wakeSensitivity().toDouble(), 0.88) else wakeSensitivity().toDouble()
+        if (confidence >= needed) fireWake()
     }
 
     private fun detectWake(r: Recognizer, frame: ShortArray, n: Int) {
@@ -350,7 +369,8 @@ class VoiceEngine(
                 _caption.value = liveCaption ?: req.finalText.toString().trim()
             } else {
                 val partial = field(cap.partialResult, "partial")
-                if (partial.length > req.lastPartialLength) heardWords = true
+                // Parole nuove contano come voce solo se c'è anche un po' di volume (non rumore di fondo).
+                if (partial.length > req.lastPartialLength && rms > noiseFloor * 1.5) heardWords = true
                 req.lastPartialLength = partial.length
                 _caption.value = liveCaption ?: (req.finalText.toString() + partial).trim()
             }
@@ -378,7 +398,7 @@ class VoiceEngine(
         if (finished) {
             val text = (req.finalText.toString() + field(cap?.finalResult, "text")).trim()
             complete(req, Utterance(req.data.copyOf(req.size), text))
-        } else if (!req.started && req.elapsedMs >= req.noSpeechMs) {
+        } else if (!req.started && req.elapsedMs >= req.noSpeechMs + req.mutedMs) {
             complete(req, null)
         }
     }
