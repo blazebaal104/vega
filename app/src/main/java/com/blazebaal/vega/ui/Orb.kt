@@ -129,7 +129,7 @@ fun Orb(
             val outer = inner + r * 0.5f * amp
             val dir = Offset(cos(angle).toFloat(), sin(angle).toFloat())
             drawLine(
-                lerp(primary, secondary, i / bars.toFloat()).copy(alpha = 0.9f),
+                lerp(primary, secondary, i / bars.toFloat()).copy(alpha = 0.9f * (1f - morph * 0.85f)),
                 start = c + dir * inner, end = c + dir * outer,
                 strokeWidth = (if (compact) 1.6f else 2.2f).dp.toPx(), cap = StrokeCap.Round,
             )

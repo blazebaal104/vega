@@ -29,4 +29,11 @@ object VegaIcons {
     val Sparkle = icon("sparkle", "M12,2l2.2,6.6L21,11l-6.8,2.4L12,20l-2.2,-6.6L3,11l6.8,-2.4z")
     val Speaker = icon("speaker", "M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02z")
     val NewChat = icon("new", "M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")
+    val Tune = icon("tune", "M3,17v2h6v-2H3zM3,5v2h10V5H3zM13,21v-2h8v-2h-8v-2h-2v6h2zM7,9v2H3v2h4v2h2V9H7zM21,13v-2H11v2h10zM15,9h2V7h4V5h-4V3h-2v6z")
+    val Chat = icon("chat", "M20,2H4c-1.1,0 -2,0.9 -2,2v18l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2z")
+    val Book = icon("book", "M18,2H6c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM6,4h5v8l-2.5,-1.5L6,12V4z")
+    val Bookmark = icon("bookmark", "M17,3H7c-1.1,0 -2,0.9 -2,2v16l7,-3 7,3V5c0,-1.1 -0.9,-2 -2,-2z")
+    val Shield = icon("shield", "M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4z")
+    val Pulse = icon("pulse", "M3,13h4.2l2.3,-6.1 4.3,13 2.9,-6.9H21v-2h-5.6l-1.3,3.1 -4.4,-13.1L5.8,11H3z")
+    val Chevron = icon("chevron", "M8.6,16.6L13.2,12 8.6,7.4 10,6l6,6 -6,6z")
 }

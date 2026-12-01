@@ -47,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -249,24 +250,24 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
         // ---------- Schermata d'ascolto: velo blu, onde, quello che stai dicendo ----------
         AnimatedVisibility(
             visible = phase == Phase.LISTENING || phase == Phase.TRANSCRIBING,
-            enter = fadeIn(tween(260)),
-            exit = fadeOut(tween(320)),
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(450, easing = SmoothEasing)),
         ) {
+            val curtain = remember { androidx.compose.animation.core.Animatable(0f) }
+            LaunchedEffect(Unit) { curtain.animateTo(1f, tween(1_400, easing = androidx.compose.animation.core.LinearEasing)) }
+            val shown = SmoothEasing.transform((curtain.value * 1.35f).coerceIn(0f, 1f))
+            val awaiting by assistant.awaitingPress.collectAsState()
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0xE6040A24), Color(0xD9081A4A), Color(0xF0050B22)),
-                        ),
-                    )
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                         assistant.interrupt()
                     },
             ) {
-                ListeningWaves(micLevel, Modifier.fillMaxSize(), center = androidx.compose.ui.geometry.Offset(0.5f, 0.5f))
+                WaveCurtain(curtain.value, Modifier.fillMaxSize())
+                ListeningWaves(micLevel, Modifier.fillMaxSize().graphicsLayer { alpha = shown }, center = androidx.compose.ui.geometry.Offset(0.5f, 0.5f))
                 Text(
-                    caption.ifBlank { if (phase == Phase.TRANSCRIBING) "Un attimo…" else "Ti ascolto…" },
+                    if (awaiting) "Tieni premuto l'orb e parla" else caption.ifBlank { if (phase == Phase.TRANSCRIBING) "Un attimo…" else "Ti ascolto…" },
                     style = VegaType.Caption.copy(fontSize = 28.sp, lineHeight = 36.sp, color = Color.White),
                     textAlign = TextAlign.Center,
                     maxLines = 6,
@@ -274,7 +275,11 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .systemBarsPadding()
-                        .padding(top = 64.dp, start = 28.dp, end = 28.dp),
+                        .padding(top = 64.dp, start = 28.dp, end = 28.dp)
+                        .graphicsLayer {
+                            alpha = shown
+                            translationY = (1f - shown) * -30.dp.toPx()
+                        },
                 )
                 TalkOrb(
                     phase = phase,
@@ -283,6 +288,11 @@ fun HomeScreen(app: VegaApp, onOpenHistory: () -> Unit, onOpenSettings: () -> Un
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(220.dp)
+                        .graphicsLayer {
+                            alpha = shown
+                            scaleX = 0.75f + 0.25f * shown
+                            scaleY = 0.75f + 0.25f * shown
+                        }
                         .pressToTalk(onPress = { assistant.pushToTalkStart() }, onRelease = { assistant.pushToTalkEnd() }),
                 )
                 Text(

@@ -41,6 +41,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.Brush
 import com.blazebaal.vega.ai.Tier
 import com.blazebaal.vega.ai.AiAccount
 import androidx.compose.runtime.key
@@ -84,6 +86,25 @@ import com.blazebaal.vega.voice.VoskModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
+private class Category(val id: String, val title: String, val subtitle: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Color)
+
+private val CATEGORIES = listOf(
+    Category("ai", "Intelligenza e account", "Gemini, Claude, OpenAI, ordine e richieste gratuite", VegaIcons.Sparkle, VegaColors.Cyan),
+    Category("behavior", "Comportamento", "Tieni premuto o parla subito, risposte, overlay", VegaIcons.Tune, VegaColors.Violet),
+    Category("listening", "Ascolto", "«Ehi Vega», sensibilità, quando ascoltare", VegaIcons.Mic, VegaColors.Blue),
+    Category("voice", "Voce e personalità", "Che voce usa e come si comporta", VegaIcons.Speaker, VegaColors.Magenta),
+    Category("messages", "Messaggi", "Lettura dei messaggi e regole", VegaIcons.Chat, VegaColors.Cyan),
+    Category("routines", "Routine e promemoria", "Cose che Vega fa da sola", VegaIcons.History, VegaColors.Amber),
+    Category("school", "Scuola", "App del registro", VegaIcons.Book, VegaColors.Blue),
+    Category("memory", "Cose da ricordare", "Quello che Vega sa di te", VegaIcons.Bookmark, VegaColors.Violet),
+    Category("permissions", "Permessi", "Accessibilità, notifiche, microfono…", VegaIcons.Shield, VegaColors.Magenta),
+    Category("diagnostics", "Diagnostica", "Controlla rete, chiavi e voce", VegaIcons.Pulse, VegaColors.Amber),
+    Category("updates", "Aggiornamenti", "Nuove versioni di Vega", VegaIcons.Download, VegaColors.Cyan),
+)
+
+/** Curva morbida in stile iOS. */
+private val SmoothEase = androidx.compose.animation.core.CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+
 @Composable
 fun SettingsScreen(app: VegaApp, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -91,39 +112,214 @@ fun SettingsScreen(app: VegaApp, onBack: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
+    var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+
+    androidx.activity.compose.BackHandler(enabled = page != null) { page = null }
 
     Box(Modifier.fillMaxSize()) {
         AuroraBackground(Phase.IDLE, Modifier.fillMaxSize())
-        Column(Modifier.fillMaxSize().systemBarsPadding()) {
-            TopBar("Impostazioni", onBack)
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 40.dp),
-            ) {
-                DiagnosticsSection(app)
-                IntelligenceSection(app, ctx)
-                AccountsSection(app, ctx)
-                SavingSection(app)
-                PersonalitySection(app)
-                VoiceSection(app)
-                ListeningSection(app, ctx, tick)
-                MessagesSection(app, ctx, tick)
-                RoutinesSection(app)
-                PermissionsSection(ctx, tick) { permissionLauncher.launch(it) }
-                SchoolSection(app)
-                MemorySection(app)
-                UpdatesSection(app, scope)
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    "Vega ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}",
-                    style = VegaType.BodyDim.copy(color = VegaColors.Muted),
-                    modifier = Modifier.fillMaxWidth().padding(8.dp),
-                )
+        androidx.compose.animation.AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                val forward = targetState != null
+                val dur = 420
+                if (forward) {
+                    (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur, easing = SmoothEase)) { it / 3 } +
+                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur, easing = SmoothEase))) togetherWith
+                        (androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(dur, easing = SmoothEase)) { -it / 6 } +
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(dur / 2)))
+                } else {
+                    (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur, easing = SmoothEase)) { -it / 6 } +
+                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur, easing = SmoothEase))) togetherWith
+                        (androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(dur, easing = SmoothEase)) { it / 3 } +
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(dur / 2)))
+                }
+            },
+            label = "settingsPage",
+        ) { current ->
+            val category = CATEGORIES.firstOrNull { it.id == current }
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                TopBar(category?.title ?: "Impostazioni", { if (current == null) onBack() else page = null })
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 40.dp),
+                ) {
+                    when (current) {
+                        null -> {
+                            Spacer(Modifier.height(6.dp))
+                            GlassCard {
+                                CATEGORIES.forEachIndexed { i, c ->
+                                    if (i > 0) RowDivider()
+                                    CategoryRow(c) { page = c.id }
+                                }
+                            }
+                            Spacer(Modifier.height(24.dp))
+                            Text(
+                                "Vega ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}",
+                                style = VegaType.BodyDim.copy(color = VegaColors.Muted),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                            )
+                        }
+                        "ai" -> {
+                            AccountsSection(app, ctx)
+                            IntelligenceSection(app, ctx)
+                            SavingSection(app)
+                        }
+                        "behavior" -> BehaviorSection(app, ctx, tick)
+                        "listening" -> ListeningSection(app, ctx, tick)
+                        "voice" -> {
+                            VoiceSection(app)
+                            PersonalitySection(app)
+                        }
+                        "messages" -> MessagesSection(app, ctx, tick)
+                        "routines" -> RoutinesSection(app)
+                        "school" -> SchoolSection(app)
+                        "memory" -> MemorySection(app)
+                        "permissions" -> PermissionsSection(ctx, tick) { permissionLauncher.launch(it) }
+                        "diagnostics" -> DiagnosticsSection(app)
+                        "updates" -> UpdatesSection(app, scope)
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun CategoryRow(c: Category, onClick: () -> Unit) {
+    SettingRow(
+        title = c.title,
+        subtitle = c.subtitle,
+        onClick = onClick,
+        leading = {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Brush.linearGradient(listOf(c.color.copy(alpha = 0.95f), c.color.copy(alpha = 0.55f)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(c.icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        },
+        trailing = { Icon(VegaIcons.Chevron, null, tint = VegaColors.Muted, modifier = Modifier.size(20.dp)) },
+    )
+}
+
+/** Gruppo di scelte una sotto l'altra, con la spunta su quella attiva. */
+@Composable
+private fun ChoiceGroup(title: String, description: String?, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    Column(Modifier.padding(top = 16.dp)) {
+        Text(title, style = VegaType.Body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.padding(horizontal = 18.dp))
+        if (description != null) {
+            Spacer(Modifier.height(2.dp))
+            Text(description, style = VegaType.BodyDim, modifier = Modifier.padding(horizontal = 18.dp))
+        }
+        Spacer(Modifier.height(4.dp))
+        options.forEach { (value, label) ->
+            val on = value == selected
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelect(value) }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, style = VegaType.Body.copy(color = if (on) VegaColors.Text else VegaColors.TextDim), modifier = Modifier.weight(1f))
+                androidx.compose.animation.AnimatedVisibility(on, enter = androidx.compose.animation.scaleIn() + androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+                    Icon(Icons.Filled.Check, null, tint = VegaColors.Cyan, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+// ------------------------------------------------------------------ Comportamento
+
+@Composable
+private fun BehaviorSection(app: VegaApp, ctx: Context, tick: Int) {
+    val talkMode by app.prefs.wakeTalkMode.state.collectAsState()
+    val followUp by app.prefs.followUp.state.collectAsState()
+    val speak by app.prefs.speakReplies.state.collectAsState()
+    val hide by app.prefs.overlayHide.state.collectAsState()
+    val anim by app.prefs.animations.state.collectAsState()
+    val overlay by app.prefs.overlay.state.collectAsState()
+    val haptics by app.prefs.haptics.state.collectAsState()
+    val overlayAllowed = remember(tick) { Access.overlay(ctx) }
+
+    SectionHeader("Dopo «Ehi Vega»")
+    GlassCard {
+        ChoiceGroup(
+            "Come parlare",
+            "Con «tieni premuto» compare l'orb e Vega aspetta che lo tieni premuto: niente attivazioni a vuoto.",
+            listOf(
+                "auto" to "Ascolta subito, non serve toccare",
+                "hold_headphones" to "Tieni premuto solo con le cuffie",
+                "hold_no_headphones" to "Tieni premuto solo senza cuffie",
+                "hold" to "Tieni premuto sempre",
+            ),
+            talkMode,
+        ) { app.prefs.wakeTalkMode.set(it) }
+        RowDivider()
+        ChoiceGroup(
+            "Dopo la risposta",
+            "Se Vega resta in ascolto puoi continuare a parlare senza ridire «Ehi Vega».",
+            listOf(
+                "question" to "Continua ad ascoltare solo se mi fa una domanda",
+                "always" to "Continua sempre (conversazione)",
+                "never" to "Smetti di ascoltare",
+            ),
+            followUp,
+        ) { app.prefs.followUp.set(it) }
+    }
+
+    SectionHeader("Risposte")
+    GlassCard {
+        ChoiceGroup(
+            "Leggi le risposte ad alta voce",
+            null,
+            listOf(
+                "always" to "Sempre",
+                "voice" to "Solo se ho chiesto a voce",
+                "headphones" to "Solo con le cuffie",
+                "never" to "Mai, mostra solo il testo",
+            ),
+            speak,
+        ) { app.prefs.speakReplies.set(it) }
+    }
+
+    SectionHeader("Sopra le altre app")
+    GlassCard {
+        ToggleRow("Orb sopra le altre app", "Quando parli con Vega fuori dall'app compare a schermo intero, come Gemini. Indietro per chiudere.", overlay && overlayAllowed) { on ->
+            if (on && !overlayAllowed) {
+                ctx.openSettings(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+            }
+            app.prefs.overlay.set(on)
+        }
+        RowDivider()
+        ChoiceGroup(
+            "Chiudi dopo la risposta",
+            null,
+            listOf("short" to "Dopo 8 secondi", "normal" to "Dopo 45 secondi", "long" to "Dopo 2 minuti"),
+            hide,
+        ) { app.prefs.overlayHide.set(it) }
+    }
+
+    SectionHeader("Sensazioni")
+    GlassCard {
+        ToggleRow("Vibrazioni", "Un tocco leggero quando premi l'orb, quando lo rilasci e quando Vega ti sente.", haptics) { app.prefs.haptics.set(it) }
+        RowDivider()
+        ChoiceGroup(
+            "Animazioni",
+            "«Ridotte» consuma meno batteria.",
+            listOf("full" to "Complete", "reduced" to "Ridotte"),
+            anim,
+        ) { app.prefs.animations.set(it) }
     }
 }
 
@@ -183,36 +379,10 @@ private fun DiagnosticsSection(app: VegaApp) {
 
 @Composable
 private fun IntelligenceSection(app: VegaApp, ctx: Context) {
-    val key by app.prefs.geminiKey.state.collectAsState()
     val model by app.prefs.chatModel.state.collectAsState()
-    var reveal by remember { mutableStateOf(false) }
 
-    SectionHeader("Intelligenza")
+    SectionHeader("Modelli Gemini")
     GlassCard {
-        Column(Modifier.padding(18.dp)) {
-            Text("Chiave Gemini", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
-            Spacer(Modifier.height(4.dp))
-            Text("Resta solo su questo telefono. Le chiavi nuove iniziano con «AQ.», quelle vecchie con «AIza».", style = VegaType.BodyDim)
-            Spacer(Modifier.height(12.dp))
-            InputField(
-                value = key,
-                onChange = { app.prefs.geminiKey.set(it.trim()) },
-                placeholder = "Incolla qui la chiave",
-                secret = !reveal,
-                trailing = {
-                    Text(
-                        if (reveal) "NASCONDI" else "MOSTRA",
-                        style = VegaType.Label.copy(color = VegaColors.Cyan, fontSize = 10.sp),
-                        modifier = Modifier.clickable { reveal = !reveal }.padding(8.dp),
-                    )
-                },
-            )
-            Spacer(Modifier.height(12.dp))
-            Pill("Ottieni una chiave") {
-                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-        }
-        RowDivider()
         Column(Modifier.padding(vertical = 6.dp)) {
             Text("Modello", style = VegaType.Body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.padding(start = 18.dp, top = 10.dp))
             GeminiApi.SELECTABLE.forEach { (id, label) ->
@@ -540,20 +710,11 @@ private fun ListeningSection(app: VegaApp, ctx: Context, tick: Int) {
             }
         }
         RowDivider()
-        ToggleRow("Orb sopra le altre app", "Quando parli con Vega fuori dall'app compare a schermo intero, come Gemini. Indietro per chiudere.", overlay && overlayAllowed) { on ->
-            if (on && !overlayAllowed) {
-                ctx.openSettings(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
-            }
-            app.prefs.overlay.set(on)
-        }
-        RowDivider()
         ToggleRow(
             "Trascrizione in tempo reale",
             "Usa il modello di Google dedicato al riconoscimento vocale: capisce meglio e mostra le parole mentre parli.",
             live,
         ) { app.prefs.liveTranscription.set(it) }
-        RowDivider()
-        ToggleRow("Vibrazione", "Un piccolo tocco quando Vega ti sente.", haptics) { app.prefs.haptics.set(it) }
         RowDivider()
         Column(Modifier.padding(18.dp)) {
             Text("Pausa prima di rispondere", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
@@ -910,9 +1071,7 @@ private fun AccountsSection(app: VegaApp, ctx: Context) {
                     Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Nome", style = VegaType.Label)
                         InputField(acc.label, { update(acc.copy(label = it)) }, "Es. Claude di lavoro")
-                        if (acc.provider == AiAccount.GEMINI) {
-                            Text("La chiave Gemini si inserisce nella sezione «Intelligenza» qui sopra; i modelli Gemini si scelgono in automatico.", style = VegaType.BodyDim.copy(fontSize = 12.sp))
-                        } else {
+                        run {
                             var reveal by remember { mutableStateOf(false) }
                             Text("Chiave API", style = VegaType.Label)
                             InputField(
@@ -928,6 +1087,10 @@ private fun AccountsSection(app: VegaApp, ctx: Context) {
                             if (acc.provider == AiAccount.CUSTOM || acc.provider == AiAccount.OPENAI) {
                                 Text("Indirizzo API (vuoto = OpenAI)", style = VegaType.Label)
                                 InputField(acc.baseUrl, { update(acc.copy(baseUrl = it.trim())) }, "https://api.openai.com/v1")
+                            }
+                            if (acc.provider == AiAccount.GEMINI) {
+                                Text("I modelli Gemini si scelgono da soli (più sotto puoi fissarne uno). Chiave da Google AI Studio: inizia con «AQ.» o «AIza».", style = VegaType.BodyDim.copy(fontSize = 12.sp))
+                                return@run
                             }
                             Text("Modello per richieste semplici", style = VegaType.Label)
                             InputField(acc.light, { update(acc.copy(light = it.trim())) }, AiAccount.defaultModel(acc.provider, Tier.LIGHT).ifBlank { "nome del modello" })
@@ -961,7 +1124,10 @@ private fun AccountsSection(app: VegaApp, ctx: Context) {
                             if (acc.provider == AiAccount.OPENAI) Pill("Ottieni chiave") {
                                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.openai.com/api-keys")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             }
-                            if (acc.provider != AiAccount.GEMINI) Pill("Elimina") {
+                            if (acc.provider == AiAccount.GEMINI) Pill("Ottieni chiave") {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                            Pill("Elimina") {
                                 save(accounts.filter { it.id != acc.id })
                                 open = null
                             }
@@ -975,20 +1141,17 @@ private fun AccountsSection(app: VegaApp, ctx: Context) {
             Text("Aggiungi account", style = VegaType.Body.copy(fontWeight = FontWeight.Medium))
             Spacer(Modifier.height(10.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(AiAccount.ANTHROPIC to "+ Claude", AiAccount.OPENAI to "+ OpenAI", AiAccount.CUSTOM to "+ Altro").forEach { (provider, label) ->
+                listOf(AiAccount.GEMINI to "+ Gemini", AiAccount.ANTHROPIC to "+ Claude", AiAccount.OPENAI to "+ OpenAI", AiAccount.CUSTOM to "+ Altro").forEach { (provider, label) ->
                     Pill(label) {
                         val acc = AiAccount.newAccount(provider)
                         save(accounts + acc)
                         open = acc.id
                     }
                 }
-                if (accounts.none { it.provider == AiAccount.GEMINI }) Pill("+ Gemini") {
-                    save(listOf(AiAccount.newAccount(AiAccount.GEMINI)) + accounts)
-                }
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "Claude: richieste semplici con Haiku, normali con Sonnet, pesanti con Opus. Le chiavi API di Claude e OpenAI si pagano a parte (crediti prepagati), non sono incluse negli abbonamenti Claude Pro o ChatGPT. «Altro» funziona con qualsiasi servizio compatibile con OpenAI (es. Groq, OpenRouter, Mistral).",
+                "Puoi aggiungere più account dello stesso servizio (es. un Gemini gratuito e uno con fatturazione attiva). Claude: richieste semplici con Haiku, normali con Sonnet, pesanti con Opus. Le chiavi API di Claude e OpenAI si pagano a parte (crediti prepagati), non sono incluse negli abbonamenti Claude Pro o ChatGPT. «Altro» funziona con qualsiasi servizio compatibile con OpenAI (es. Groq, OpenRouter, Mistral).",
                 style = VegaType.BodyDim.copy(fontSize = 12.sp),
             )
         }

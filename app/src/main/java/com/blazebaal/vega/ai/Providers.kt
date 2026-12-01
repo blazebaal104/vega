@@ -505,16 +505,32 @@ internal class OpenAiAdapter(private val context: Context) {
 // Smistamento: prova gli account in ordine, passa al successivo quando uno finisce.
 // ======================================================================
 
-class ModelRouter(private val context: Context, private val prefs: Prefs, gemini: GeminiApi) {
+class ModelRouter(private val context: Context, private val prefs: Prefs, private val gemini: GeminiApi) {
     private val geminiAdapter = GeminiAdapter(gemini, prefs)
+    /** Account Gemini in più: ognuno ha la sua chiave, i suoi contatori e le sue pause. */
+    private val extraGemini = ConcurrentHashMap<String, Pair<String, GeminiAdapter>>()
+
+    private fun geminiFor(acc: AiAccount): GeminiAdapter {
+        val key = keyOf(acc)
+        if (key == prefs.effectiveKey()) return geminiAdapter
+        val cached = extraGemini[acc.id]
+        if (cached != null && cached.first == key) return cached.second
+        val adapter = GeminiAdapter(GeminiApi(context) { keyOf(acc) }, prefs)
+        extraGemini[acc.id] = key to adapter
+        return adapter
+    }
+
+    private fun keyOf(acc: AiAccount): String {
+        if (acc.key.isNotBlank()) return acc.key.trim()
+        val firstGemini = prefs.accounts.value.firstOrNull { it.provider == AiAccount.GEMINI }
+        return if (acc.provider == AiAccount.GEMINI && firstGemini?.id == acc.id) prefs.legacyGeminiKey() else ""
+    }
     private val anthropic = AnthropicAdapter(context)
     private val openai = OpenAiAdapter(context)
     private val pausedUntil = ConcurrentHashMap<String, Long>()
     private val pauseReason = ConcurrentHashMap<String, String>()
 
-    /** Gemini usa la chiave della sezione Gemini; gli altri la propria. */
-    fun hasKey(acc: AiAccount): Boolean =
-        if (acc.provider == AiAccount.GEMINI) prefs.effectiveKey().isNotBlank() else acc.key.isNotBlank()
+    fun hasKey(acc: AiAccount): Boolean = keyOf(acc).isNotBlank()
 
     fun activeAccounts(): List<AiAccount> = prefs.accounts.value.filter { it.enabled && hasKey(it) }
 
@@ -566,7 +582,7 @@ class ModelRouter(private val context: Context, private val prefs: Prefs, gemini
 
     private suspend fun call(acc: AiAccount, history: List<Msg>, system: String, tools: JSONArray, tier: Tier, trace: MutableList<String>): ModelTurn =
         when (acc.provider) {
-            AiAccount.GEMINI -> geminiAdapter.generate(history, system, tools, tier, trace)
+            AiAccount.GEMINI -> geminiFor(acc).generate(history, system, tools, tier, trace)
             AiAccount.ANTHROPIC -> anthropic.generate(acc, history, system, tools, tier)
             else -> openai.generate(acc, history, system, tools, tier)
         }

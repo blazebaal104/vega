@@ -86,11 +86,14 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
     val bottomInset = with(density) { bottomInsetPx.toDp() }
 
     // Comparsa: l'onda sale dal basso.
+    // Lineare: la morbidezza la aggiungono le singole parti (le onde salgono una dopo l'altra).
     val appear = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(1_500, easing = LinearEasing)) }
+    val shown = SmoothEasing.transform((appear.value * 1.35f).coerceIn(0f, 1f))
+    val awaiting by app.assistant.awaitingPress.collectAsState()
 
-    val scrim by animateFloatAsState(if (answerMode) 0.55f else 0f, tween(400), label = "scrim")
-    val orbSize by animateDpAsState(if (answerMode) 100.dp else 172.dp, tween(400), label = "orb")
+    val scrim by animateFloatAsState(if (answerMode) 0.55f else 0f, tween(600, easing = SmoothEasing), label = "scrim")
+    val orbSize by animateDpAsState(if (answerMode) 100.dp else 172.dp, tween(650, easing = SmoothEasing), label = "orb")
     val pushToTalk by app.assistant.pushToTalk.collectAsState()
 
     Box(
@@ -99,28 +102,28 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
     ) {
         // Onda blu che sale dal basso e copre tutto lo schermo
-        BlueCurtain(progress = appear.value, modifier = Modifier.fillMaxSize())
+        WaveCurtain(progress = appear.value, modifier = Modifier.fillMaxSize())
 
         // Velo più scuro per leggere la risposta
         Box(Modifier.fillMaxSize().background(Color(0xFF02040C).copy(alpha = scrim)))
 
         // Onde e particelle mentre parli
-        if (listening) {
+        androidx.compose.animation.AnimatedVisibility(listening, enter = fadeIn(tween(700, easing = SmoothEasing)), exit = fadeOut(tween(500))) {
             ListeningWaves(
                 level = micLevel,
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = appear.value },
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = shown },
                 center = androidx.compose.ui.geometry.Offset(0.5f, 0.78f),
             )
         }
 
         // Bagliore dal bordo inferiore
-        GlowWave(phase = phase, level = level, progress = appear.value, modifier = Modifier.fillMaxSize())
+        GlowWave(phase = phase, level = level, progress = shown, modifier = Modifier.fillMaxSize())
 
         // Risposta a tutto schermo
         AnimatedVisibility(
             visible = answerMode,
-            enter = fadeIn(tween(350)) + slideInVertically(tween(450)) { it / 8 },
-            exit = fadeOut(tween(200)),
+            enter = fadeIn(tween(600, easing = SmoothEasing)) + slideInVertically(tween(750, easing = SmoothEasing)) { it / 10 },
+            exit = fadeOut(tween(250)),
         ) {
             Column(
                 Modifier
@@ -146,19 +149,22 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
         // Testo dettato (sopra l'orb) mentre ascolta o pensa
         if (!answerMode) {
             val live = when (phase) {
-                Phase.LISTENING -> caption.ifBlank { "Ti ascolto…" }
+                Phase.LISTENING -> if (awaiting) "Tieni premuto l'orb e parla" else caption.ifBlank { "Ti ascolto…" }
                 Phase.TRANSCRIBING -> caption.ifBlank { "…" }
                 Phase.THINKING -> question ?: caption.ifBlank { "…" }
                 else -> ""
             }
             AnimatedContent(
                 targetState = live,
-                transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(120)) },
+                transitionSpec = { fadeIn(tween(220, easing = SmoothEasing)) togetherWith fadeOut(tween(160)) },
                 label = "live",
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(start = 28.dp, end = 28.dp, bottom = bottomInset + 210.dp + 24.dp)
-                    .graphicsLayer { alpha = appear.value },
+                    .graphicsLayer {
+                        alpha = shown
+                        translationY = (1f - shown) * 40.dp.toPx()
+                    },
             ) { text ->
                 Text(
                     text,
@@ -177,9 +183,10 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
                 .align(Alignment.BottomCenter)
                 .padding(bottom = bottomInset + 18.dp)
                 .graphicsLayer {
-                    alpha = appear.value
-                    scaleX = 0.6f + 0.4f * appear.value
-                    scaleY = 0.6f + 0.4f * appear.value
+                    alpha = shown
+                    scaleX = 0.7f + 0.3f * shown
+                    scaleY = 0.7f + 0.3f * shown
+                    translationY = (1f - shown) * 60.dp.toPx()
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom,
@@ -195,7 +202,7 @@ fun OverlayScreen(app: VegaApp, shownAt: Long, bottomInsetPx: Int, onDismiss: ()
             )
             if (listening) {
                 Text(
-                    if (pushToTalk) "Rilascia per inviare" else "Tieni premuto l'orb per parlare",
+                    if (pushToTalk) "Rilascia per inviare" else if (awaiting) "Ti ascolto mentre lo tieni premuto" else "Tieni premuto l'orb per parlare",
                     style = VegaType.BodyDim.copy(fontSize = 12.sp, color = VegaColors.TextDim),
                 )
             }
@@ -276,55 +283,5 @@ private fun GlowWave(phase: Phase, level: Float, progress: Float, modifier: Modi
             topLeft = Offset(0f, h - 3.dp.toPx()),
             size = androidx.compose.ui.geometry.Size(w, 3.dp.toPx()),
         )
-    }
-}
-
-/** Velo blu che sale dal basso verso l'alto con un bordo a onda, poi resta come filtro su tutto lo schermo. */
-@Composable
-private fun BlueCurtain(progress: Float, modifier: Modifier) {
-    val t = rememberInfiniteTransition(label = "curtain")
-    val time by t.animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(3_000, easing = LinearEasing)), label = "time")
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        if (progress < 0.01f || w <= 0f || h <= 0f) return@Canvas
-        // Il bordo superiore sale fino a coprire tutto (un po' oltre, così sparisce l'onda in cima).
-        val top = h * (1.08f - 1.16f * progress)
-        val amp = h * 0.025f * (1f - progress * 0.7f)
-        val path = androidx.compose.ui.graphics.Path().apply {
-            moveTo(0f, h)
-            lineTo(0f, top)
-            var x = 0f
-            while (x <= w) {
-                lineTo(x, top + amp * sin(2f * PI.toFloat() * 1.6f * x / w + time))
-                x += 8f
-            }
-            lineTo(w, h)
-            close()
-        }
-        drawPath(
-            path,
-            Brush.verticalGradient(
-                listOf(Color(0xCC0A1E5C), Color(0xD9071443), Color(0xEB040B26)),
-                startY = top.coerceAtLeast(0f),
-                endY = h,
-            ),
-        )
-        // Linea luminosa sul bordo mentre sale
-        if (progress < 0.98f) {
-            val edge = androidx.compose.ui.graphics.Path().apply {
-                var x = 0f
-                moveTo(0f, top + amp * sin(time))
-                while (x <= w) {
-                    lineTo(x, top + amp * sin(2f * PI.toFloat() * 1.6f * x / w + time))
-                    x += 8f
-                }
-            }
-            drawPath(
-                edge,
-                Brush.horizontalGradient(listOf(VegaColors.Blue.copy(alpha = 0.2f), VegaColors.Cyan, VegaColors.Blue.copy(alpha = 0.2f))),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()),
-            )
-        }
     }
 }

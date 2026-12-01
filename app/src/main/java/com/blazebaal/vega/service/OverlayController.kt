@@ -59,7 +59,12 @@ class OverlayController(private val app: VegaApp) {
                     hideJob = scope.launch {
                         val hasAnswer = app.assistant.currentConversation.value?.turns
                             ?.any { !it.fromUser && it.time >= shownAt } == true
-                        delay(if (hasAnswer) 45_000 else 1_800)
+                        val keep = when (app.prefs.overlayHide.value) {
+                            "short" -> 8_000L
+                            "long" -> 120_000L
+                            else -> 45_000L
+                        }
+                        delay(if (hasAnswer) keep else 1_800)
                         hide()
                     }
                 }

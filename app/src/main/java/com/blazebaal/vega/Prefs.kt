@@ -85,6 +85,18 @@ class Prefs(context: Context) {
 
     // Gemini
     val geminiKey = Str("gemini_key", "")
+
+    // Comportamento
+    /** Dopo «Ehi Vega»: "auto" ascolta subito, "hold" aspetta che tieni premuto, con/senza cuffie. */
+    val wakeTalkMode = Str("wake_talk_mode", "auto")
+    /** Dopo la risposta: "never", "question" (solo se ti fa una domanda), "always". */
+    val followUp = Str("follow_up", "question")
+    /** Leggi le risposte: "always", "headphones", "voice" (solo se hai chiesto a voce), "never". */
+    val speakReplies = Str("speak_replies", "always")
+    /** Quanto resta aperto l'orb sopra le altre app dopo la risposta: "short", "normal", "long". */
+    val overlayHide = Str("overlay_hide", "normal")
+    /** Animazioni: "full" o "reduced". */
+    val animations = Str("animations", "full")
     val chatModel = Str("chat_model", AUTO)
 
     // Personalità
@@ -173,12 +185,22 @@ class Prefs(context: Context) {
             val arr = JSONArray(sp.getString("ai_accounts", null) ?: return@runCatching null)
             List(arr.length()) { com.blazebaal.vega.ai.AiAccount.fromJson(arr.getJSONObject(it)) }
         }.getOrNull()
-        // Prima volta: solo l'account Gemini, con la chiave già inserita.
-        return saved ?: listOf(com.blazebaal.vega.ai.AiAccount.newAccount(com.blazebaal.vega.ai.AiAccount.GEMINI))
+        // Prima volta: solo l'account Gemini. La chiave delle versioni precedenti va nel primo account Gemini.
+        val list = saved ?: listOf(com.blazebaal.vega.ai.AiAccount.newAccount(com.blazebaal.vega.ai.AiAccount.GEMINI))
+        val legacy = geminiKey.value.trim()
+        val first = list.firstOrNull { it.provider == com.blazebaal.vega.ai.AiAccount.GEMINI }
+        return if (legacy.isNotBlank() && first != null && first.key.isBlank()) {
+            list.map { if (it.id == first.id) it.copy(key = legacy) else it }
+        } else list
     }
 
     /** Chiave effettiva: quella incollata nell'app, altrimenti quella di local.properties. */
-    fun effectiveKey(): String = geminiKey.value.trim().ifBlank { BuildConfig.GEMINI_API_KEY }
+    fun effectiveKey(): String =
+        accounts.value.firstOrNull { it.enabled && it.provider == com.blazebaal.vega.ai.AiAccount.GEMINI && it.key.isNotBlank() }?.key?.trim()
+            ?: legacyGeminiKey()
+
+    /** Chiave Gemini delle versioni precedenti (o di local.properties). */
+    fun legacyGeminiKey(): String = geminiKey.value.trim().ifBlank { BuildConfig.GEMINI_API_KEY }
 
     companion object {
         const val AUTO = "auto"

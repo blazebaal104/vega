@@ -13,11 +13,13 @@ import com.blazebaal.vega.device.ToolExecutor
 import com.blazebaal.vega.messages.ChatMessage
 import com.blazebaal.vega.voice.Speaker
 import com.blazebaal.vega.voice.VoiceEngine
+import com.blazebaal.vega.Haptics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -100,10 +102,35 @@ class Assistant(
     /** Parola d'attivazione sentita. Se sta parlando, si interrompe e ti ascolta. */
     fun onWake() {
         if (isBusy) {
-            if (_phase.value == Phase.SPEAKING) interrupt() else return
+            if (_phase.value == Phase.SPEAKING || _awaitingPress.value) interrupt() else return
         }
-        haptic()
+        if (holdAfterWake()) {
+            // Modalità "tieni premuto": compare l'orb e aspetta che lo tieni premuto per parlare.
+            Haptics.double(app)
+            launchSession {
+                _awaitingPress.value = true
+                _phase.value = Phase.LISTENING
+                try {
+                    delay(9_000)
+                } finally {
+                    _awaitingPress.value = false
+                }
+            }
+            return
+        }
+        Haptics.click(app)
         launchSession { converse(first = null, preRoll = true) }
+    }
+
+    private val _awaitingPress = MutableStateFlow(false)
+    /** Dopo la parola d'attivazione, in modalità "tieni premuto": aspetta che premi l'orb. */
+    val awaitingPress: StateFlow<Boolean> = _awaitingPress
+
+    private fun holdAfterWake(): Boolean = when (app.prefs.wakeTalkMode.value) {
+        "hold" -> true
+        "hold_headphones" -> Access.headphonesConnected(app)
+        "hold_no_headphones" -> !Access.headphonesConnected(app)
+        else -> false
     }
 
     /** Tocco sull'orb o sul microfono: avvia l'ascolto, oppure ferma tutto. */
@@ -123,7 +150,8 @@ class Assistant(
         if (isBusy) interrupt()
         pttPressedAt = System.currentTimeMillis()
         _pushToTalk.value = true
-        haptic()
+        _awaitingPress.value = false
+        Haptics.tick(app)
         launchSession { converse(first = null, preRoll = false, manual = true) }
     }
 
@@ -134,6 +162,7 @@ class Assistant(
     fun pushToTalkEnd() {
         val held = System.currentTimeMillis() - pttPressedAt > 350
         _pushToTalk.value = false
+        Haptics.release(app)
         if (held) voice.finishManual() else voice.switchToAuto()
     }
 
@@ -144,7 +173,7 @@ class Assistant(
     fun submitText(text: String) {
         if (text.isBlank()) return
         interrupt()
-        launchSession { converse(first = text.trim(), preRoll = false, voiceFollowUp = false) }
+        launchSession { converse(first = text.trim(), preRoll = false, voiceFollowUp = false, spoken = false) }
     }
 
     fun interrupt() {
@@ -267,19 +296,27 @@ class Assistant(
         voiceFollowUp: Boolean = true,
         context: String? = null,
         manual: Boolean = false,
+        spoken: Boolean = true,
     ) {
         var input = first
         var usePreRoll = preRoll
         var extra = context
         var manualNow = manual
         for (round in 0 until MAX_FOLLOW_UPS) {
+            val byVoice = input == null || spoken
             val text = input ?: listen(usePreRoll, manualNow) ?: return
             usePreRoll = false
             manualNow = false
+            requestByVoice = byVoice
             val answer = respond(text, extra)
             input = null
             extra = null
-            if (!voiceFollowUp || !answer.trimEnd().endsWith("?")) return
+            if (!voiceFollowUp) return
+            when (app.prefs.followUp.value) {
+                "never" -> return
+                "always" -> Unit
+                else -> if (!answer.trimEnd().endsWith("?")) return
+            }
         }
     }
 
@@ -345,10 +382,7 @@ class Assistant(
                 val result = cmd.tool?.let { runCatching { tools.execute(it, cmd.args) }.getOrNull() } ?: JSONObject().put("ok", true)
                 val say = cmd.reply(result).ifBlank { if (result.optBoolean("ok", true)) "" else result.optString("error") }
                 store.append(conversationId, Turn(false, say.ifBlank { "Fatto." }, model = "telefono", detail = "comando rapido · 0 richieste"))
-                if (say.isNotBlank()) {
-                    _phase.value = Phase.SPEAKING
-                    speaker.speak(say, phoneVoice = true)
-                }
+                if (say.isNotBlank()) speakReply(say, phoneVoice = true)
                 return say
             }
         }
@@ -358,8 +392,7 @@ class Assistant(
             val local = runCatching { app.localBrain.answer(userText) }.getOrNull()
             if (!local.isNullOrBlank()) {
                 store.append(conversationId, Turn(false, local, model = "Gemini Nano", detail = "sul telefono · 0 richieste"))
-                _phase.value = Phase.SPEAKING
-                speaker.speak(local, phoneVoice = true)
+                speakReply(local, phoneVoice = true)
                 return local
             }
         }
@@ -401,8 +434,7 @@ class Assistant(
             if (reply.trace.isNotEmpty()) append(" · saltati: ").append(reply.trace.joinToString(", "))
         }
         store.append(conversationId, Turn(false, reply.text, model = reply.model, detail = meta))
-        _phase.value = Phase.SPEAKING
-        speaker.speak(reply.text)
+        speakReply(reply.text)
         return reply.text
     }
 
@@ -438,12 +470,20 @@ class Assistant(
         }
     }
 
-    private fun haptic() {
-        if (!app.prefs.haptics.value) return
-        runCatching {
-            app.getSystemService(Vibrator::class.java)
-                ?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+    @Volatile
+    private var requestByVoice = true
+
+    /** Legge la risposta ad alta voce secondo l'impostazione «Leggi le risposte». */
+    private suspend fun speakReply(text: String, phoneVoice: Boolean = false) {
+        val speak = when (app.prefs.speakReplies.value) {
+            "headphones" -> Access.headphonesConnected(app)
+            "voice" -> requestByVoice
+            "never" -> false
+            else -> true
         }
+        if (!speak) return
+        _phase.value = Phase.SPEAKING
+        speaker.speak(text, phoneVoice = phoneVoice)
     }
 
     private companion object {
